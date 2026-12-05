@@ -4,22 +4,21 @@
 
 <h1 align="center">$\nabla$</h1>
 
-Experimenting with lazy functional language implementation from
-first principles, with inspiration from Miranda, Haskell, Rust, and various
-literatures from SPJ (1987, 1992), Wolfe (1995), and Banerjee (1993).
-A secondary goal would be to make it usable as an embeddable language in Rust.
+Experimenting with lazy functional language implementation from first principles, with inspiration from Miranda, Haskell, Rust; study and applications/re-implementations from various literatures from SPJ ([1,2,3]), Wolfe ([4]), and Banerjee ([5]).
+A secondary goal would be to make it usable as an embeddable & sandboxed language in Rust, for use in other future projects (such as game engine scripting, etc.)
 
 Planned features & non-features:
-- simple forward sequenced compile pipeline for now
-- not optimizing for efficient compilation for now
-- no support for type classes for now
+- simple forward sequenced compile pipeline for now (I'm amazed by Rust's pull/query-based system lol)
+- not optimizing for efficient compilation for now (yes, I'm abusing `clone` for now)
+- no support for type classes for now (note: eventually will need this)
 - no support for polymorphic recursion
+- support for parametric polymorphism
 - inferred types, optional user specified types
 - value level variable shadowing
 - scoped type variable
-- user opt-in strictness [possibly/experimental]
-- builtin tabular(arrays/matrices) support to enable tile-based computation [possibly/experimental]
-- experimental construct for explicit finite iterations on tabular data + strictness opt-in => enabling polyhedral analysis [possibly/experimental]
+- user opt-in strictness [todo/possibly/experimental]
+- builtin tabular(arrays/matrices) support to enable tile-based computation [todo/possibly/experimental]
+- experimental construct for explicit finite iterations on tabular data + strictness opt-in => enabling polyhedral analysis [todo/possibly/experimental]
 
 ## Remaining Todo
 
@@ -30,7 +29,8 @@ Planned features & non-features:
   - native instruction code gen for some parts of the program (eg: convert to CFG and generate via Cranelift, or code gen via custom dialect lowering in Pliron/MLIR framework)
 - runtime support
   - VM implementation in Rust
-  - hybrid: VM + native instructions
+  - hybrid: VM + native instructions (future work)
+- fuzz/shrinkage testing using different source inputs using quickcheck/proptest
 
 ## Sample Snippets
 
@@ -88,3 +88,15 @@ makeAdder base =
   let adder x = add base x
   in adder
 ```
+
+## References
+
+[1] Peyton Jones, S. L. (1987). The implementation of functional programming languages. Prentice Hall International (UK) Ltd.
+
+[2] Peyton Jones, S. L. (1992). Implementing lazy functional languages on stock hardware: The spineless tagless G-machine. Journal of Functional Programming, 2(2), 127-202.
+
+[3] Marlow, S., & Peyton Jones, S. L. (2006). Making a fast curry: Push/enter vs. eval/apply for higher-order languages. Journal of Functional Programming, 16(4-5), 415–449.
+
+[4] Wolfe, M. (1995). High-performance compilers for parallel computing. Addison-Wesley.
+
+[5] Banerjee, U. (1993). Loop transformations for restructuring compilers: The foundations. Kluwer Academic Publishers.
