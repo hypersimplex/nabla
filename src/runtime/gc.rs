@@ -1,39 +1,37 @@
-//! a custom GC that does 2-space copying (see `GC`)
+//! two-space copying GC (`GC`), implementing `std::alloc::Allocator`
+//! (defaults to `Global` backing allocator)
 //!
-//! this GC implements the Allocator trait
+//! - alignment: accepts `layout.align() <= WORD_ALIGN` (all allocations are
+//!   `WORD_ALIGN`-aligned) and rejects `> WORD_ALIGN`; todo: lift this restriction
 //!
-//! note: currently it required word-sized alignment
-//! [todo] lift this restriction
+//! - layout: GC-traced objects must begin with `#[repr(C)]` [`NodeInfo`]
+//!   (unrooted `Box`/`Vec` scratch allocations overwrite the header and must not be rooted)
 //!
-//! defaults to allocating from global system allocator
-//!
-//! to be allocated from this GC
-//! user is expected to use methods of the GC:
-//!   add_to_roots_addr/add_root_ptr
-//!   clear_roots
-//!   recycle
+//! - user is expected to use methods for root tracking & collection:
+//!   `add_to_roots_addr`/`add_root_ptr`
+//!   `clear_roots`
+//!   `recycle`
 //!
 use std::alloc::{AllocError, Allocator, Global, Layout};
 use std::cell::Cell;
-use std::mem::{align_of, size_of, ManuallyDrop};
+use std::mem::{ManuallyDrop, align_of, size_of};
 use std::ptr::{self, NonNull};
 
-/// every object allocated to operate within the GC system has this information
+/// header at the start of every GC-traced object
 ///
-/// actual payload follows right after `NodeInfo` data
+/// object layout: `[NodeInfo | pointer fields (num_ptrs words) | non-pointer data]`
 #[repr(C)]
 pub struct NodeInfo {
     // tag bit 0:
-    //   set: it is a forwarding pointer (unmask this bit for the actual pointer)
-    //   unset: it is not a forwarding pointer
+    //   set: forwarding pointer (unmask bit 0 for destination address)
+    //   unset: indicating a live object
     pub obj_header: u64,
 
-    // includes size of NodeInfo + size of payload
-    //
-    // maybe tuck this in obj_header?
+    // total object size: size_of::<NodeInfo>() + pointer fields + non-pointer data payload
+    // todo: consider packing into `obj_header`
     pub sz_bytes: u64,
 
-    // number of pointer fields that starts at the beginning of the payload
+    // number of pointer slots immediately following `NodeInfo`
     pub num_ptrs: u64,
 }
 
@@ -61,19 +59,18 @@ impl NodeInfo {
     fn set_forwarding_addr(&mut self, dest_addr: usize) {
         self.obj_header = (dest_addr as u64) | TAG_BIT_FWD_PTR;
     }
-    // get the address of `index`-th pointer field
+    // address of the `index`-th pointer field
     unsafe fn ptr_field(node: NonNull<Self>, index: usize) -> *mut *mut u8 {
         unsafe {
-            // get start of address right after NodeInfo and cast inner type to `* mut u8`
+            // start right after NodeInfo with pointee type `T = *mut u8`
             let slots: *mut *mut u8 = node.as_ptr().add(1).cast::<*mut u8>();
 
-            // pointer arithmetic on `* mut T` where T is `*mut u8`
-            // sizeof(* mut T) = size of a word
-            // computes: slots_addr_origin + index * sizeof(* mut T)
+            // pointer arithmetic on `*mut T` (T = *mut u8, size_of::<T>() = 1 word):
+            // computes `slots + index * size_of::<T>()`
             slots.add(index)
         }
     }
-    // get the starting address of payload of the object
+    // starting address of non-pointer data (right after NodeInfo and all `num_ptrs` pointer fields)
     unsafe fn ptr_payload_origin(node: NonNull<Self>) -> *mut u8 {
         unsafe {
             // get start of address right after NodeInfo and cast inner type to any
@@ -116,10 +113,11 @@ impl MemRaw {
     pub fn ptr_start(&self) -> *mut u8 {
         self.ptr.as_ptr()
     }
-    /// this accepts a absolute addr that is assumed to be
+    /// this accepts an absolute addr that is assumed to be
     /// within range of the backing memory range
     pub fn ptr_at<T>(&self, addr: usize) -> *mut T {
-        // use methods such as with_addr / byte_add / byte_off
+        // use methods such as with_addr (absolute) /
+        // byte_add (relative) / byte_offset (relative)
         // for provenance tracking
         self.ptr.as_ptr().with_addr(addr).cast::<T>()
     }
@@ -161,6 +159,8 @@ impl<A: Allocator> Drop for GC<A> {
     }
 }
 
+// helper for using global allocator via concrete inherent impl
+// (eg: provide extra method(s) when concrete A=Global)
 impl GC<Global> {
     pub fn new(num_bytes: usize) -> Self {
         Self::new_in_backing_alloc(num_bytes, Global)
@@ -168,7 +168,9 @@ impl GC<Global> {
 }
 
 impl<A: Allocator> GC<A> {
-    /// allocate memory using the the `backing_alloc`
+    /// allocate memory using the `backing_alloc`
+    /// where num_bytes is approximately split into equal halves for
+    /// 2-space copying
     pub fn new_in_backing_alloc(num_bytes: usize, backing_alloc: A) -> Self {
         // get memory and decompose it into raw pointer for internal use
 
@@ -192,12 +194,14 @@ impl<A: Allocator> GC<A> {
         }
     }
 
-    /// `pointer_field` must remain valid (reads, writes) across every
-    /// `recycle()` call until `clear_roots()`
+    /// registers an external root slot storing a GC object address
     ///
-    /// it is assumed that the pointer field points to an address with
-    /// a valid object that starts with NodeInfo data, eg: object need
-    /// to be allocated from this GC
+    /// # safety
+    /// - `pointer_field` must be non-null, outside the GC slab, and valid for reads/writes
+    ///   across every `recycle()` call until `clear_roots()`
+    /// - `*pointer_field` must be `0` (null) or the start address of a live `NodeInfo`-headed
+    ///   object allocated in this GC (valid `sz_bytes`/`num_ptrs`, initialized pointer slots,
+    ///   and bit 0 of `obj_header` unset)
     pub unsafe fn add_to_roots_addr(&mut self, pointer_field: *mut usize) {
         unsafe {
             self.add_root_ptr(pointer_field.cast::<*mut u8>());
@@ -231,7 +235,7 @@ impl<A: Allocator> GC<A> {
             }
         }
 
-        // process remaining pointers that may be recursively added
+        // process remaining pointers that may be added from `process`
         while let Some(node) = self.worklist.pop() {
             let num_ptrs = unsafe { node.as_ref().num_ptrs };
             for i in 0..num_ptrs as usize {
@@ -260,18 +264,20 @@ impl<A: Allocator> GC<A> {
         let used = self.alloc_bytes.get();
 
         if from_space.contains_header(pointed_to_address) {
-            // perform copying
             let header = unsafe { &*self.mem_raw.ptr_at::<NodeInfo>(pointed_to_address) };
             if let Some(dst) = header.forwarding_addr() {
+                // already forwarded
                 debug_assert_eq!(dst % WORD_ALIGN, 0);
                 debug_assert!(to_space.contains_allocated(dst, used));
                 return NonNull::new(self.mem_raw.ptr_at::<u8>(dst))
                     .expect("non-null forwarding pointer to to-space");
             }
+            // perform copying
             return unsafe { self.copy_to_current_space(pointed_to_address) };
         }
 
-        // already copied
+        // pointer already points to an address in to-space,
+        // handling the case of duplicate root slots
         debug_assert!(to_space.contains_allocated(pointed_to_address, used));
         NonNull::new(self.mem_raw.ptr_at::<u8>(pointed_to_address))
             .expect("non-null already forwarded pointer in to-space")
@@ -287,7 +293,7 @@ impl<A: Allocator> GC<A> {
 
         let dest = self
             .alloc_raw(sz_bytes)
-            .expect("coping from from-space to to-space failed to fit object");
+            .expect("copying from from-space to to-space failed to fit object");
         let dest_addr = dest.as_ptr().addr();
 
         unsafe {
@@ -324,7 +330,7 @@ impl<A: Allocator> GC<A> {
         addr.checked_add(pad)
     }
 
-    /// computes the absolution address ranges for each half-space
+    /// computes the absolute address ranges for each half-space
     fn calc_half_spaces(raw_start: usize, len: usize) -> [HalfSpace; 2] {
         let addr = Self::align_up(raw_start, WORD_ALIGN).expect("aligned slab start failed");
         let addr_end = raw_start + len;
@@ -349,8 +355,7 @@ impl<A: Allocator> GC<A> {
     }
 }
 
-/// implement required methods for Allocator
-
+// implement required methods for Allocator
 unsafe impl<A: Allocator> Allocator for GC<A> {
     fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
         if layout.align() > WORD_ALIGN {
