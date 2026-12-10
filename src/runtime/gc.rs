@@ -19,6 +19,7 @@
 use std::alloc::{AllocError, Allocator, Global, Layout};
 use std::cell::Cell;
 use std::mem::{align_of, size_of, ManuallyDrop};
+use std::ops::Range;
 use std::ptr::{self, NonNull};
 
 /// header at the start of every GC-traced object
@@ -117,6 +118,13 @@ impl MemRaw {
     pub fn ptr_start(&self) -> *mut u8 {
         self.ptr.as_ptr()
     }
+    pub fn addr_range(&self) -> Range<usize> {
+        let start = self.ptr.as_ptr().addr();
+        start..(start + self.cap)
+    }
+    pub fn contains(&self, addr: usize) -> bool {
+        self.addr_range().contains(&addr)
+    }
     /// this accepts an absolute addr that is assumed to be
     /// within range of the backing memory range
     pub fn ptr_at<T>(&self, addr: usize) -> *mut T {
@@ -203,9 +211,11 @@ impl<A: Allocator> GC<A> {
     /// # safety
     /// - `pointer_field` must be non-null, outside the GC slab, and valid for reads/writes
     ///   across every `recycle()` call until `clear_roots()`
-    /// - `*pointer_field` must be `0` (null) or the start address of a live `NodeInfo`-headed
-    ///   object allocated in this GC (valid `sz_bytes`/`num_ptrs`, initialized pointer slots,
-    ///   and bit 0 of `obj_header` unset)
+    /// - `*pointer_field` must be one of:
+    ///   - `0` (null)
+    ///   - an address outside of mem slab (which is left untouched / not applicable for copying)
+    ///   - start address of a live `NodeInfo`-headed object allocated in this GC
+    ///     with valid meta data
     pub unsafe fn add_to_roots_addr(&mut self, pointer_field: *mut usize) {
         unsafe {
             self.add_root_ptr(pointer_field.cast::<*mut u8>());
@@ -215,9 +225,7 @@ impl<A: Allocator> GC<A> {
     /// same safety requirements as [`Self::add_to_roots_addr`] for a typed pointer slot
     pub unsafe fn add_root_ptr<T>(&mut self, pointer_field: *mut *mut T) {
         let addr = pointer_field.addr();
-        let mem_start = self.mem_raw.ptr.as_ptr().addr();
-        let mem_end = mem_start + self.mem_raw.cap;
-        assert!(addr != 0 && (addr < mem_start || addr >= mem_end));
+        debug_assert!(addr != 0 && !self.mem_raw.contains(addr));
 
         let non_null = NonNull::new(pointer_field.cast::<*mut u8>()).expect("non-null root");
         self.roots.push(non_null);
@@ -253,6 +261,10 @@ impl<A: Allocator> GC<A> {
     unsafe fn process(&mut self, addr_ptr_field: *mut *mut u8) {
         let pointed_to_address = unsafe { ptr::read_unaligned(addr_ptr_field.cast::<usize>()) };
         if pointed_to_address == 0 {
+            return;
+        }
+        if !self.mem_raw.contains(pointed_to_address) {
+            // GC traced pointer outside GC slab: don't copy it
             return;
         }
         let forwarded_ptr = unsafe { self.forward(pointed_to_address) };
@@ -405,9 +417,9 @@ where
 }
 
 // concrete impl.
-impl CopyingGarbageCollector for GC {
+impl<A: Allocator> CopyingGarbageCollector for GC<A> {
     unsafe fn add_root_ptr<T>(&mut self, pointer_field: *mut *mut T) {
-        self.add_root_ptr(pointer_field)
+        unsafe { self.add_root_ptr(pointer_field) }
     }
     fn clear_roots(&mut self) {
         self.clear_roots();
