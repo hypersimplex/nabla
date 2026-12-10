@@ -378,6 +378,45 @@ unsafe impl<A: Allocator> Allocator for GC<A> {
     }
 }
 
+// define a trait for future specialization of different copying GCs
+pub(crate) trait CopyingGarbageCollector {
+    unsafe fn add_root_ptr<T>(&mut self, pointer_field: *mut *mut T);
+    fn clear_roots(&mut self);
+    fn recycle(&mut self);
+}
+
+// provide blanket impl for mutable references
+impl<CopyingGC> CopyingGarbageCollector for &mut CopyingGC
+where
+    CopyingGC: CopyingGarbageCollector + ?Sized,
+{
+    #[inline]
+    unsafe fn add_root_ptr<T>(&mut self, pointer_field: *mut *mut T) {
+        unsafe { (**self).add_root_ptr(pointer_field) }
+    }
+    #[inline]
+    fn clear_roots(&mut self) {
+        (**self).clear_roots()
+    }
+    #[inline]
+    fn recycle(&mut self) {
+        (**self).recycle()
+    }
+}
+
+// concrete impl.
+impl CopyingGarbageCollector for GC {
+    unsafe fn add_root_ptr<T>(&mut self, pointer_field: *mut *mut T) {
+        self.add_root_ptr(pointer_field)
+    }
+    fn clear_roots(&mut self) {
+        self.clear_roots();
+    }
+    fn recycle(&mut self) {
+        self.recycle();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
