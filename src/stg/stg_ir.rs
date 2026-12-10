@@ -1,6 +1,6 @@
-//! [WIP] internal constructs of STG
+//! [WIP] internal constructs of STG repr (still in a tree-like form)
 //!
-//! the runtime portion to support this is at `src/runtime/` directory
+//! the runtime portion is planned to be located in  `src/runtime/` directory
 
 use std::collections::*;
 use std::sync::Arc;
@@ -8,7 +8,10 @@ use std::sync::Arc;
 /// top-level bindings
 #[derive(Clone, Debug)]
 pub(crate) struct StgTopLevel {
+    // data type definitions
     pub ty_cons: BTreeMap<u64, Arc<StgTyCon>>,
+
+    // top level functions
     pub bindings: Vec<StgBind>,
 }
 
@@ -32,16 +35,15 @@ pub(crate) enum StgExpr {
     // evaluation
     Case(StgCase),
 
-    // corresponds to heap allocation of the RHS closure
+    // this loosely correspond to a heap allocation
     Let(StgLet),
 
     Lit(StgLit),
 }
 
-/// function application
+/// notes for function application
 ///
-/// at STG level, application can be dynamic / higher-order, then
-/// it can be one of the cases:
+/// application can be one of:
 ///   - exact saturation
 ///   - under-saturation (needs to create another Partial Application closure)
 ///   - over-saturation (leftover arguments passed to the returned closure)
@@ -52,17 +54,16 @@ pub(crate) enum StgExpr {
 ///     - indirection (already in WHNF)
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct StgAppFn {
-    // stores name, id, and other meta info that conceptually acts like a simple
-    // variable
+    // stores name, id, and other meta info that acts like a simple variable
     pub fun: StgVar,
 
-    // flattened arguments
+    // at the STG level, we flatten the arguments
     pub args: Vec<StgArg>,
 }
 
 /// constructor application
 ///
-/// at STG level, application is fully saturating
+/// at STG level, this is fully saturating
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct StgAppCon {
     pub constructor: Arc<StgCon>,
@@ -71,8 +72,7 @@ pub(crate) struct StgAppCon {
     pub args: Vec<StgArg>,
 }
 
-/// argument is expected to be in ANF which means these cannot be an arbitrarily
-/// complex expression
+/// argument is expected to be in ANF (simplified form)
 ///
 /// this is expected to be only used for applications
 #[derive(Clone, Debug, PartialEq)]
@@ -82,7 +82,7 @@ pub(crate) enum StgArg {
 }
 
 /// this is like a variable, but contains more information that are helpful
-/// to STG-level machinery
+/// at the STG level
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct StgVar {
     pub name: String,       // for debuggability
@@ -96,10 +96,10 @@ pub(crate) enum StgReprRt {
     Ptr, // pointer to heap allocated data
     PrimInt64,
     PrimFloat64,
-    PrimBytes, // unboxed byte buffer that have static lifetime
+    PrimBytes,
 }
 
-/// primitive unboxed literal
+/// primitive literal
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum StgLit {
     Int(i64),
@@ -114,44 +114,43 @@ pub(crate) struct StgAppPrim {
     pub args: Vec<StgArg>,
 }
 
-/// primitive machine operations / functions (unboxed arithmetic, comparisons, conversions)
+/// primitive ops for unboxed types
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum StgPrimFn {
-    // Int64# arithmetic
+    // integral arithmetic
     AddInt,
     SubInt,
     MulInt,
     DivInt,
     NegInt,
 
-    // Int64# comparisons
+    // integral comparisons
     EqInt,
     LtInt,
     LeInt,
     GtInt,
     GeInt,
 
-    // Float64# arithmetic
+    // float arithmetic
     AddFloat,
     SubFloat,
     MulFloat,
     DivFloat,
     NegFloat,
 
-    // Float64# comparisons
+    // float comparisons
     EqFloat,
     LtFloat,
     LeFloat,
     GtFloat,
     GeFloat,
 
-    // Conversions
+    // conversion
     IntFromFloat,
     FloatFromInt,
 }
 
-/// let expression; simplified to support mutually recursive group which
-/// subsumes non-rec `let`
+/// let expression, supporting mutually recursion which subsumes non-rec `let`
 #[derive(Clone, Debug)]
 pub(crate) struct StgLet {
     pub binds: Vec<StgBind>,
@@ -169,13 +168,18 @@ pub(crate) struct StgBind {
 /// in order to support indirection closure, even if `free_vars` is empty
 #[derive(Clone, Debug)]
 pub(crate) struct StgClosure {
+    // captured data from the environment;
+    // these typically go in the heap
     pub free_vars: Vec<StgVar>,
 
-    // whether it is a thunk or not
+    // whether it is a thunk / updatable closure or not
     //
-    // if true, then first time of entering the code constructs an update frame
+    // true <=> updatable: the first time of entering the code constructs an
+    //          update frame
+    // false <=> non-updatable
     pub updatable: bool,
 
+    // formal parameters
     pub params: Vec<StgVar>,
 
     pub body: StgExpr,
@@ -185,35 +189,60 @@ pub(crate) struct StgClosure {
 pub(crate) struct StgCase {
     pub scrutinee: Box<StgExpr>,
 
+    // binds to the result of the scrutinee evaluation
     pub binder_to_eval_result: StgVar,
 
     // note: alternatives need to be in discriminant order for offset jump
-    pub alternatives: Vec<StgAlt>,
-}
-
-/// pattern selector in a case alternative
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum StgAltCon {
-    /// default / wildcard fallback branch
-    Default,
-
-    /// matches ADT constructor
-    Data(Arc<StgCon>),
-
-    /// matches unboxed primitive literal
-    Lit(StgLit),
+    pub alternatives: StgAlts,
 }
 
 /// an alternative branch in a case expression
 #[derive(Clone, Debug)]
-pub(crate) struct StgAlt {
-    pub con: StgAltCon,
+pub(crate) enum StgAlts {
+    Adt(StgAltsAdt),
+    Prim(StgAltsPrim),
+
+    // function / partial application is a WHNF value that can return to the
+    // continuation frame; no tag dispatch required
+    DefaultPtrWhnf(PtrWhnf),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct StgAltsAdt {
+    pub ty_con: Arc<StgTyCon>,
+
+    pub alts: Vec<StgDataAlt>,
+
+    pub default: Option<Box<StgExpr>>,
+}
+
+/// one alternative for ADT
+#[derive(Clone, Debug)]
+pub(crate) struct StgDataAlt {
+    pub con: Arc<StgCon>,
 
     /// binders for constructor fields (guaranteed empty for Lit and Default)
     pub params: Vec<StgVar>,
 
     pub body: StgExpr,
 }
+
+#[derive(Clone, Debug)]
+pub(crate) struct StgAltsPrim {
+    pub alts: StgPrimLitAlts,
+
+    pub default: Box<StgExpr>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum StgPrimLitAlts {
+    Int64(Vec<(i64, StgExpr)>),
+    Float64(Vec<(f64, StgExpr)>),
+    Bytes(Vec<(String, StgExpr)>),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PtrWhnf(pub Box<StgExpr>);
 
 /// data constructor
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
