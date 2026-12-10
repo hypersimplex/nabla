@@ -202,10 +202,11 @@
 
   \subsection{consumed by}
 
-  either:
+  one of:
   \begin{itemize}
-  \item a return of constructor, or
-  \item a completion of a partial application (where a previous removal of an application frame from the stack happened)
+  \item a return of constructor
+  \item a return of a function closure (in weak head normal form)
+  \item a return of a partial application (from an under-saturated application frame, or an existing PAP)
   \end{itemize}
   sees the update frame on top of the stack
 
@@ -597,9 +598,9 @@
       h'' = h'[a_thunk $\mapsto$ indirection_closure(a_c)]
   \end{lstlisting}
 
-  \section{State Transition: ReturnPAP with Update Frame on top of the stack}
+  \section{State Transition: ReturnFun / ReturnPAP with Update Frame on top of the stack}
 
-  the thunk body eventually evaluates to a weak head normal form (in this case a partial application) and the control lands on the Update Frame sitting on top of the stack
+  the thunk body eventually evaluates to a weak head normal form (in this case a function or partial application) and the control lands on the Update Frame sitting on top of the stack
 
   the Update Frame's thunk is overwritten with an indirection pointer to point to the evaluated value, and the Update Frame is popped from the stack
 
@@ -607,24 +608,28 @@
 
   \begin{lstlisting}
 
-    ReturnPAP a_pap, (uf:s), h, $\sigma$
+    ReturnFun a / ReturnPAP a, (uf:s), h, $\sigma$
 
     $\implies$
 
     // pop update frame
     //
-    // return evaluated PAP to outer context
-    ReturnPAP a_pap, s, h', $\sigma$
+    // forward same ReturnFun / ReturnPAP state
+    ReturnFun a / ReturnPAP a, s, h', $\sigma$
 
     where:
+
+      a $\equiv$ address of evaluated FUN / PAP closure
 
       uf $\equiv$ update frame
 
       a_thunk $\equiv$ uf.thunk
 
       // overwrite thunk to point to the evaluated value
-      h' = h[a_thunk $\mapsto$ indirection_closure(a_pap)]
+      h' = h[a_thunk $\mapsto$ indirection_closure(a)]
   \end{lstlisting}
+
+  note: if constructors are returned by closure address (ReturnCon a), ReturnCon/ReturnFun/ReturnPAP collapse into this single Update Frame rule (as in GHC)
 
   \section{State Transition: ReturnInt with Update Frame on top of the stack}
 
