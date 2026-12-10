@@ -12,6 +12,10 @@
 //!   `clear_roots`
 //!   `recycle`
 //!
+//! notes/todos:
+//! - currently not thread-safe
+//! - needs to be further changed for low-impedance integration with the STG runtime
+//!
 use std::alloc::{AllocError, Allocator, Global, Layout};
 use std::cell::Cell;
 use std::mem::{align_of, size_of, ManuallyDrop};
