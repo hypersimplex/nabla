@@ -17,6 +17,7 @@ use std::ptr::NonNull;
 use crate::runtime::gc;
 
 /// unified stack for STG
+/// for now reserve max size of stack up front
 pub(crate) struct Stack(pub Vec<StackFrame>);
 
 /// managed memory region
@@ -46,15 +47,15 @@ pub(crate) struct InfoTable {
 #[repr(C)]
 enum TyClosure {
     Fun,         // function expecting arguments
-    Unevaluated, // unevaluated closure / thunk
-    PartialAp,   // function that is unsaturated with arguments than it is expected (in WHNF)
+    Unevaluated, // updatable closure / thunk
+    PAP,         // function that is unsaturated with arguments than it is expected (in WHNF)
     Cons,        // data constructor (in WHNF)
     Blackhole,   // indicates an updatable closure is currently being evaluated
 }
 
-// [todo] reference to the memory region storing byte code of the closure
+// reference to the memory region storing byte code of the closure
 #[repr(C)]
-struct CodeRegion {}
+pub(crate) struct CodeRegion(pub NonNull<u8>);
 
 #[repr(C)]
 pub(crate) enum StackFrame {
@@ -63,27 +64,66 @@ pub(crate) enum StackFrame {
     UpdateFrame,
 }
 
-// [todo] describe its associated payload on the stack
+/// triggered by:
+/// - function application
+///
+/// actions:
+/// - push application frame containing:
+///   - arguments added to the stack (and/or registers)
+///
+/// consumed by:
+/// - if arity check finds exact number of arguments as what the closure expects:
+///   - move arguments to be applied with function entry code, and pop the
+///     the application frame off the stack
+/// - if arity check finds undersaturation of arguments to the closure:
+///   - create a partial application (PAP) closure on the heap;
+///   - move all existing arguments of the application frame into the PAP's
+///     payload area; pop the application frame off the stack; finally
+///     return the PAP closure (in a designated register by return convention)
+/// - if arity check finds oversaturation of arguments to the closure:
+///   - adjust the application frame to encode only remaining arguments; prepare
+///     the used arguments for function application depending on calling
+///     convention and jump to the entry code of the function
 #[repr(C)]
 pub(crate) struct ApplicationFrame {
     // number of its assoicated arguments pushed onto the stack;
-    // [todo] these need to be on the stack
     num_args_stack: u64,
+    //
+    // arguments follow
 }
 
-// [todo] describe its associated payload on the stack
+/// triggered by:
+/// - start of evaluation of case expression
+///
+/// actions:
+/// - push continuation frame containing:
+///   - local env variables used by the continuation (determined at compile time)
+///     added to the stack
+///   - return address / vector corresponding to alternatives
+///
+/// consumed by:
+/// - an eventual return to the continuation when the frame is popped
 #[repr(C)]
 pub(crate) struct ContinuationFrame {
-    // number of its assoicated local environment variables pushed onto the stack;
-    // [todo] these need to be on the stack
+    // number of its local environment variables pushed onto the stack;
     num_local_env_vars_stack: u64,
 
     // size of the return vector;
-    // [todo] these need to be on the stack
     sz_return_vector: u64,
+    //
+    // [env var] + return_vector follows
 }
 
-// [todo] describe its associated payload on the stack
+/// triggered by:
+/// - thunk / updatable closure is entered for the first time where entry code
+///   of the thunk does the push of the update frame onto the stack
+///
+/// actions:
+/// - frame containing the address of the thunk in the heap
+///
+/// consumed by:
+/// - a return; read address of the thunk and overwrite the thunk with an
+///   indirection closure (code jumps to the target closure of evaluated result)
 #[repr(C)]
 pub(crate) struct UpdateFrame {
     // address to the updatable closure on the heap
@@ -95,6 +135,7 @@ pub(crate) struct UpdateFrame {
 struct Closure {
     // pointer to its metadata / layout info located in a static memory region
     info: NonNull<InfoTable>,
+    //
     // actual closure payload follows the info table pointer
     // eg, for PAP:
     //   func_closure_ptr
