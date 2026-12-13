@@ -197,6 +197,7 @@ fn test_cur() {
     assert_eq!(-4, cur.step(-4));
 }
 
+#[cfg(test)]
 static TEST_CONTENT: &str = r###"
 data T B {
   v :: u32,

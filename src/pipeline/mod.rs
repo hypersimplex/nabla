@@ -402,10 +402,12 @@ fn insert_declared_fun_signatures(
     Ok(())
 }
 
+#[cfg(test)]
 static TEST_PIPELINE_CONTENT_SIMPLE: &str = r###"
 f x y z = 9 / (-7*x+y+z)
 "###;
 
+#[cfg(test)]
 static TEST_PIPELINE_CONTENT_LET_SIMPLE: &str = r###"
 f_let a =
  let x :: Int64 = Int64 1
@@ -415,6 +417,7 @@ f_let a =
    x + y + a
 "###;
 
+#[cfg(test)]
 static TEST_PIPELINE_CONTENT_LET_NESTED: &str = r###"
 f_let_1 a =
  let x :: Int64 = Int64 1
@@ -426,6 +429,7 @@ f_let_1 a =
    in x + a + b * c
 "###;
 
+#[cfg(test)]
 static TEST_PIPELINE_CONTENT_CASE: &str = r###"
 ff x z =
  let y = (Int64 1) - (case z of
@@ -436,6 +440,7 @@ ff x z =
  in y
 "###;
 
+#[cfg(test)]
 static TEST_PIPELINE_CONTENT_CASE_NESTED: &str = r###"
 fff x z =
  let y = (
@@ -450,6 +455,7 @@ fff x z =
  in y
 "###;
 
+#[cfg(test)]
 static TEST_PIPELINE_CONTENT_RECORD: &str = r###"
 data T B { // record
   v :: Int64#,
@@ -457,6 +463,7 @@ data T B { // record
 }
 "###;
 
+#[cfg(test)]
 static TEST_PIPELINE_CONTENT_PATTERN_SUM_TYPE: &str = r###"
 data Tree Tx =
   Leaf Int64# Tx
@@ -467,6 +474,7 @@ f x = case x of
         _ -> 0.0
 "###;
 
+#[cfg(test)]
 static TEST_PIPELINE_CONTENT_POLYMORPHIC_SUM_TYPE: &str = r###"
 data Tree Tx =
   Leaf Int64# Tx
@@ -477,6 +485,7 @@ f x = case x of
         _ -> 2
 "###;
 
+#[cfg(test)]
 static TEST_PIPELINE_CONTENT_FUNCTION_DEPENDENCE: &str = r###"
 f4 yy zz = yy * (f5 zz)
 
@@ -489,6 +498,7 @@ f3 x =
 f5 j = j
 "###;
 
+#[cfg(test)]
 static TEST_PIPELINE_CONTENT_FUNCTION_RECURSION: &str = r###"
 fib x = case x of
          0 -> 0
@@ -496,6 +506,7 @@ fib x = case x of
          _ -> fib (x-1) + (fib x-2)
 "###;
 
+#[cfg(test)]
 static TEST_PIPELINE_CONTENT_FUNCTION_MUTUAL_RECURSION: &str = r###"
 // contrived example
 f accum x = f2 (accum + x) (x-1)
@@ -505,6 +516,7 @@ f2 accum x = case x of
               _ -> f accum x
 "###;
 
+#[cfg(test)]
 static TEST_PIPELINE_CONTENT_CONSTRUCTOR_RECORD: &str = r###"
 data T B { // record
   v :: Int64#,
@@ -516,6 +528,7 @@ f x = case x of
         _ -> T {v= 0, x= 20}
 "###;
 
+#[cfg(test)]
 static TEST_PIPELINE_CONTENT_PATTERN_RECORD_TYPE: &str = r###"
 data T B { // record
   v :: Int64#,
@@ -527,6 +540,7 @@ f y = case y of
         _ -> 100
 "###;
 
+#[cfg(test)]
 static TEST_PIPELINE_CONTENT_PATTERN_RECORD_TYPE_NESTED: &str = r###"
 data N {
   y :: Float64#,
@@ -543,6 +557,7 @@ f y = case y of
         _ -> 100.0
 "###;
 
+#[cfg(test)]
 static TEST_PIPELINE_CONTENT_FUNCTION_SIGNATURE: &str = r###"
 f :: Int64# -> Int64# -> Int64#
 f x y = x * y + 5
@@ -551,22 +566,26 @@ g :: a -> a
 g x = x
 "###;
 
+#[cfg(test)]
 static TEST_PIPELINE_CONTENT_PATTERN_NORMALIZATION_FUNC_PARAM: &str = r###"
 f (Just x) True = x + 5
 "###;
 
+#[cfg(test)]
 static TEST_PIPELINE_CONTENT_PATTERN_NORMALIZATION_LET_EXPR: &str = r###"
 f x y = let Just(a) = x
             Just(b) = y
         in a + b
 "###;
 
+#[cfg(test)]
 static TEST_PIPELINE_CONTENT_PATTERN_NORMALIZATION_IN_CASE_SCRUTINEE_LET: &str = r###"
 f_get y = Just (Int64 5)
 f x = case let Just(y) = x in y * (Int64 10) of
         _ -> Int64 0
 "###;
 
+#[cfg(test)]
 static TEST_PIPELINE_CONTENT_PATTERN_NORMALIZATION_CONSTRUCTOR: &str = r###"
 data Pair { x :: Int64, y :: Int64 }
 
@@ -574,6 +593,7 @@ f a = let Pair { x, y } = a
       in x * y
 "###;
 
+#[cfg(test)]
 static TEST_PIPELINE_CONTENT_DESUGAR_CASE_GUARD: &str = r###"
 f x = case x of
         y | y>10 -> 100
@@ -581,12 +601,14 @@ f x = case x of
         _        ->   0
 "###;
 
+#[cfg(test)]
 static TEST_PIPELINE_CONTENT_DESUGAR_CASE_LITERAL_RANGE_INT: &str = r###"
 f x = case x of
         0..10 -> 100
         _     ->   0
 "###;
 
+#[cfg(test)]
 static TEST_PIPELINE_CONTENT_DESUGAR_CASE_LITERAL_RANGE_FLOAT: &str = r###"
 f x = case x of
         0.0 .. 10.5 -> 100
@@ -595,12 +617,14 @@ f x = case x of
 
 // support for string ranges is yet to be determine, but one
 // way is to be lexicographical ordering
+#[cfg(test)]
 static TEST_PIPELINE_CONTENT_DESUGAR_CASE_LITERAL_RANGE_STRING: &str = r###"
 f x = case x of
         "a".."z" -> 100
         _        ->   0
 "###;
 
+#[cfg(test)]
 static TEST_PIPELINE_CONTENT_DESUGAR_CASE_LITERAL_RANGE_INT_AND_GUARD: &str = r###"
 f x = case x of
         x | x > 15 -> 200
@@ -608,12 +632,14 @@ f x = case x of
         _          ->   0
 "###;
 
+#[cfg(test)]
 static TEST_PIPELINE_CONTENT_DESUGAR_CASE_LITERAL_PATTERN: &str = r###"
 f x = case x of
         12         ->  50
         _          ->   0
 "###;
 
+#[cfg(test)]
 static TEST_PIPELINE_CONTENT_DESUGAR_CASE_LITERALS_IN_LET_DEFS: &str = r###"
 ff z =
  let y = case z of
@@ -623,22 +649,26 @@ ff z =
  in y
 "###;
 
+#[cfg(test)]
 static TEST_PIPELINE_CONTENT_UNIT_TYPE: &str = r###"
 f_get Unit = Unit
 f = f_get Unit
 "###;
 
+#[cfg(test)]
 static TEST_PIPELINE_CONTENT_CASE_UNIT_CONSTRUCTOR_PATTERN: &str = r###"
 f x = case x of
         Just(Unit) -> 7
         _ -> 10
 "###;
 
+#[cfg(test)]
 static TEST_PIPELINE_CONTENT_UNIT_TYPE_SIGNATURE: &str = r###"
 f_get :: Unit -> Unit
 f_get Unit = Unit
 "###;
 
+#[cfg(test)]
 static TEST_PIPELINE_CONTENT_BOOL: &str = r###"
 f_get :: Bool -> Bool
 f_get x = case x of
@@ -646,6 +676,7 @@ f_get x = case x of
             False -> True
 "###;
 
+#[cfg(test)]
 static TEST_PIPELINE_CONTENT_POLYMORPHIC_FUNCTION: &str = r###"
 id x = x
 
@@ -658,6 +689,7 @@ f2 x = case x of
          _              -> Maybe.Just(10)
 "###;
 
+#[cfg(test)]
 static TEST_PIPELINE_CONTENT_LOCAL_POLYMORPHIC_FUNCTION: &str = r###"
 f x = let id x = x
       in
@@ -666,6 +698,7 @@ f x = let id x = x
          _              -> Maybe.Just(10)
 "###;
 
+#[cfg(test)]
 static TEST_PIPELINE_CONTENT_PARTIALLY_APPLIED_BINDING: &str = r###"
 f x = let first a b = a
           partial = first x
@@ -673,6 +706,7 @@ f x = let first a b = a
           partial
 "###;
 
+#[cfg(test)]
 static TEST_PIPELINE_CONTENT_LET_BINDING_TYPE_ANNOTATION: &str = r###"
 f x =
       // [todo] support type annotation of let definition

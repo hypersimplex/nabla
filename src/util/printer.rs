@@ -237,6 +237,7 @@ fn can_fit(width_max: i32, width_remain: i32, mut stack: Vec<StackItem>) -> bool
     }
 }
 
+#[cfg(test)]
 static TEST_CONTENT_FOR_PRINTER: &str = r###"
 f_let a = a * Int64 7
 

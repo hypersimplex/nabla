@@ -130,6 +130,7 @@ impl PatternTokenStream for LayoutItemParser<'_> {
     }
 }
 
+#[cfg(test)]
 pub fn parse_pattern(tokens: &[ConcreteTokenAndLoc]) -> Result<PatternExpr, PatternParseError> {
     let mut parser = Parser::new(LexedTokensAndLocs(tokens.to_vec()));
     let pattern = PatternParser::new(&mut parser).parse_pattern()?;
@@ -143,6 +144,7 @@ pub fn parse_pattern(tokens: &[ConcreteTokenAndLoc]) -> Result<PatternExpr, Patt
     Ok(pattern)
 }
 
+#[cfg(test)]
 pub(crate) fn parse_pattern_item_stream(
     stream: &mut LayoutItemParser<'_>,
 ) -> Result<PatternExpr, PatternParseError> {

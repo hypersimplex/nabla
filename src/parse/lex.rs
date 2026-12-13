@@ -5,6 +5,7 @@ use super::cur::*;
 use super::loc::*;
 use super::parser::ParseError;
 
+#[cfg(test)]
 static TEST_CONTENT_1: &str = r###"
 data T B { // constructor with record
   v :: Int64,

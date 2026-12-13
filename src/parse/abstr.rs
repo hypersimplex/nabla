@@ -559,6 +559,7 @@ fn parse_type_atom_source(source: &mut impl ConcreteTokenSource) -> ParseResult<
 
 // expression grammar ---
 
+#[cfg(test)]
 pub(crate) fn parse_expr(
     parser: &mut Parser,
     min_binding_power: usize,
@@ -1096,6 +1097,7 @@ fn pattern_token(pattern: &PatternExpr) -> ConcreteTokenAndLoc {
     }
 }
 
+#[cfg(test)]
 static TEST_CONTENT_ABSTRACT_PARSER: &str = r###"
 // f x = 9 as f32 / ((-7*x as Int64) as f32)
 f x y z = 9 / (-7*x+y+z)
@@ -1214,6 +1216,7 @@ f3 a =
       (f2 4 5) * 77
 "###;
 
+#[cfg(test)]
 static TEST_CONTENT_ABSTRACT_PARSER_LETEXPR: &str = r###"
 f_let a =
  let x :: Int64 -> Int64 = \bb -> (1 + bb)
@@ -1242,6 +1245,7 @@ f_let2 a =
    x + y + z
 "###;
 
+#[cfg(test)]
 static TEST_CONTENT_ABSTRACT_PARSER_LETEXPR_SIMPLE: &str = r###"
 f_let a =
  let x :: Int64 = Int64 1
@@ -1252,17 +1256,20 @@ f_let_2 a =
  in x + a
 "###;
 
+#[cfg(test)]
 static TEST_CONTENT_ABSTRACT_PARSER_LET_RECORD_PARAMS: &str = r###"
 let unpack Point { x = xv, y = yv } = xv
 in unpack
 "###;
 
+#[cfg(test)]
 static TEST_CONTENT_ABSTRACT_PARSER_LET_PATTERN_PARAMS: &str = r###"
 let pair (Some x) _ = x
     res = pair (Some x) 0
 in res
 "###;
 
+#[cfg(test)]
 static TEST_CONTENT_ABSTRACT_PARSER_2: &str = r###"
 f4 :: T (A -> B) -> T2 -> T3
 f3 x =
@@ -1277,12 +1284,14 @@ fg :: T A B C (D AA
                       (G H I)
 "###;
 
+#[cfg(test)]
 static TEST_CONTENT_ABSTRACT_PARSER_3: &str = r###"
 f1 :: T (A -> B -> C -> D)
 f2 :: T ((A -> B) -> C)
 f3 :: T (A -> (B -> C))
 "###;
 
+#[cfg(test)]
 static TEST_CONTENT_ABSTRACT_PARSER_TYPE_ANNOTATION: &str = r###"
 f a =
  let x :: Int64 = Int64 1
@@ -1296,6 +1305,7 @@ f a =
    in x + y + z + a + b * c
 "###;
 
+#[cfg(test)]
 static TEST_CONTENT_ABSTRACT_PARSER_LAMBDA: &str = r###"
 f :: Int64 -> Int64 -> Int64
 f a =
@@ -1321,11 +1331,13 @@ f_test_named_lambda_2 a =
    ff 10
 "###;
 
+#[cfg(test)]
 static TEST_CONTENT_ABSTRACT_PARSER_FUNCTION_SIMPLE: &str = r###"
 f :: Int64 -> Int64 -> Int64
 f x y = x + y
 "###;
 
+#[cfg(test)]
 static TEST_CONTENT_ABSTRACT_PARSER_CASE_EXPR: &str = r###"
 ff x =
  let y = case x of
@@ -1335,6 +1347,7 @@ ff x =
  in y
 "###;
 
+#[cfg(test)]
 static TEST_CONTENT_ABSTRACT_PARSER_CASE_EXPR_2: &str = r###"
 ff x =
  let y = case x of
@@ -1348,6 +1361,7 @@ ff x =
  in y
 "###;
 
+#[cfg(test)]
 static TEST_CONTENT_FUNCTION_PARAM_PATTERN: &str = r###"
 ff 0 x = x
 ff 1 x = 1
