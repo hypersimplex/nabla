@@ -12,15 +12,6 @@ pub(crate) type SubstPersistent = PersistentMap<TyVarName, TyExpr>;
 pub(crate) struct SubstPersistentIdent(PersistentMap<TyVarName, TyExpr>);
 
 impl Subst for SubstPersistent {
-    fn new(key: TyVarName, val: TyExpr) -> Self {
-        Self::new(key, val)
-    }
-    fn new_with(f: impl Fn() -> Self) -> Self
-    where
-        Self: Sized,
-    {
-        f()
-    }
     fn get(&self, key: &TyVarName) -> Option<TyExpr> {
         self.get(key)
     }
@@ -58,15 +49,6 @@ impl Default for SubstPersistentIdent {
 }
 
 impl Subst for SubstPersistentIdent {
-    fn new(key: TyVarName, val: TyExpr) -> Self {
-        Self(SubstPersistent::new(key, val))
-    }
-    fn new_with(f: impl Fn() -> Self) -> Self
-    where
-        Self: Sized,
-    {
-        f()
-    }
     fn get(&self, key: &TyVarName) -> Option<TyExpr> {
         match self.0.get(key) {
             Some(x) => Some(x),

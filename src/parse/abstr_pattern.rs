@@ -142,10 +142,6 @@ pub fn parse_pattern(tokens: &[ConcreteTokenAndLoc]) -> Result<PatternExpr, Patt
     Ok(pattern)
 }
 
-pub fn parse_pattern_stream(stream: &mut Parser) -> Result<PatternExpr, PatternParseError> {
-    parse_pattern_source(stream)
-}
-
 pub(crate) fn parse_pattern_item_stream(
     stream: &mut LayoutItemParser<'_>,
 ) -> Result<PatternExpr, PatternParseError> {

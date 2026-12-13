@@ -1185,7 +1185,7 @@ impl DocPrinter for CoreVVar {
 
 impl DocPrinter for CoreTyVar {
     fn to_doc(&self) -> Box<Doc> {
-        self.ty.to_doc()
+        self.ty_var.to_doc()
     }
 }
 

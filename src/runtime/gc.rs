@@ -18,7 +18,7 @@
 //!
 use std::alloc::{AllocError, Allocator, Global, Layout};
 use std::cell::Cell;
-use std::mem::{align_of, size_of, ManuallyDrop};
+use std::mem::{ManuallyDrop, align_of, size_of};
 use std::ops::Range;
 use std::ptr::{self, NonNull};
 
@@ -115,9 +115,6 @@ struct MemRaw {
 }
 
 impl MemRaw {
-    pub fn ptr_start(&self) -> *mut u8 {
-        self.ptr.as_ptr()
-    }
     pub fn addr_range(&self) -> Range<usize> {
         let start = self.ptr.as_ptr().addr();
         start..(start + self.cap)

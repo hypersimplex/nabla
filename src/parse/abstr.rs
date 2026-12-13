@@ -451,43 +451,6 @@ fn parse_function_definition(
     }))
 }
 
-fn parse_function_body(parser: &mut Parser) -> ParseResult<BlockExpr> {
-    // for now, we expect only 1 expression
-    // but we can use a block expression to support
-    // constructs like do notation in the future
-    Ok(BlockExpr(vec![parse_expr_source(parser, 0)?.ok_or_else(
-        || ParseError::unexpected_eof("function body"),
-    )?]))
-}
-
-/// parses a type expression, eg:
-///   A -> B
-///   C
-///   A B C
-///   (A B) C
-///   A (B C)
-///   A (B -> C)
-fn parse_type_expr(parser: &mut Parser) -> ParseResult<ATypeExprComplex> {
-    parse_type_expr_source(parser)
-}
-
-/// parses an atomic type expression, eg:
-///   A
-///   (type_expr)
-///   ()
-fn parse_type_atom(parser: &mut Parser) -> ParseResult<ATypeExprComplex> {
-    parse_type_atom_source(parser)
-}
-
-fn parse_required_type_annotation(
-    parser: &mut Parser,
-    context: &'static str,
-) -> ParseResult<ATypeExprComplex> {
-    parser.expect_concrete(&ConcreteToken::IsType)?;
-    parse_type_expr(parser)
-        .map_err(|_| ParseError::message(format!("expected type annotation for {context}"), None))
-}
-
 /// parses a type expression, eg:
 ///   A -> B
 ///   C
@@ -872,18 +835,6 @@ fn is_expression_atom_start(token: &ConcreteToken) -> bool {
     )
 }
 
-fn parse_expression_block(parser: &mut Parser) -> ParseResult<BlockExpr> {
-    let expr = parse_expr_source(parser, 0)?
-        .ok_or_else(|| ParseError::unexpected_eof("expression block"))?;
-    Ok(BlockExpr(vec![expr]))
-}
-
-fn parse_record_constructor_fields(
-    parser: &mut Parser,
-) -> ParseResult<Vec<(ConcreteTokenAndLoc, AExprAnnot)>> {
-    parse_record_constructor_fields_source(parser)
-}
-
 fn parse_record_constructor_fields_source<S>(
     source: &mut S,
 ) -> ParseResult<Vec<(ConcreteTokenAndLoc, AExprAnnot)>>
@@ -933,11 +884,6 @@ where
             }
         }
     }
-}
-
-fn parse_case_expr(parser: &mut Parser) -> ParseResult<AExprAnnot> {
-    let keyword = parser.expect_concrete(&ConcreteToken::Case)?;
-    parse_case_expr_source(parser, keyword)
 }
 
 fn parse_case_expr_source<S>(
@@ -1003,38 +949,6 @@ fn parse_case_alt(item: &mut LayoutItemParser<'_>) -> ParseResult<CaseAlt> {
         guard,
         body: Box::new(body),
     })
-}
-
-fn parse_let_expr(parser: &mut Parser) -> ParseResult<AExprAnnot> {
-    parse_let_expr_source(parser)
-}
-
-fn parse_let_def(parser: &mut Parser) -> ParseResult<(PatternExpr, AExprAnnot)> {
-    let pattern = parse_pattern_source(parser)
-        .map_err(|e| ParseError::message(format!("invalid let pattern: {e:?}"), None))?;
-    let annotation = if matches!(
-        parser.peek_concrete()?,
-        Some(ConcreteTokenAndLoc {
-            token: ConcreteToken::IsType,
-            ..
-        })
-    ) {
-        parser.next_concrete()?;
-        Some(parse_type_expr_source(parser)?)
-    } else {
-        None
-    };
-    parser.expect_concrete(&ConcreteToken::Equal)?;
-    let mut rhs = parse_expr_source(parser, 0)?
-        .ok_or_else(|| ParseError::unexpected_eof("let binding RHS"))?;
-    if let Some(ty) = annotation {
-        rhs.type_expr = Some(ty);
-    }
-    Ok((pattern, rhs))
-}
-
-fn parse_lambda_expr(parser: &mut Parser) -> ParseResult<AExprAnnot> {
-    parse_lambda_expr_source(parser)
 }
 
 fn parse_let_expr_source<S>(source: &mut S) -> ParseResult<AExprAnnot>

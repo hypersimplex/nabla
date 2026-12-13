@@ -5,10 +5,6 @@ use crate::typecheck::ty_var_name::*;
 /// capability to query and mutate substitution map
 /// for ty_var_name -> ty_expr
 pub(crate) trait Subst: Clone {
-    fn new(key: TyVarName, val: TyExpr) -> Self;
-    fn new_with(f: impl Fn() -> Self) -> Self
-    where
-        Self: Sized;
     fn get(&self, key: &TyVarName) -> Option<TyExpr>;
     fn insert(&self, key: TyVarName, val: TyExpr) -> Self;
 
