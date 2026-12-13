@@ -202,8 +202,7 @@ pub(crate) fn compile(content: &str) -> CompileResult {
         let mut group: BTreeMap<usize, TypedTopLevelFunction> = BTreeMap::new();
         for (idx, def) in scc_group.into_iter() {
             let orig_idx = def_indices[*idx];
-            let (var_binder_to_fn, vexpr) = funcs.get(&orig_idx).unwrap().clone();
-            let ty_expr = def.typed_rhs.ty().clone();
+            let (var_binder_to_fn, _vexpr) = funcs.get(&orig_idx).unwrap();
             group.insert(
                 orig_idx,
                 TypedTopLevelFunction {
@@ -336,11 +335,10 @@ pub(crate) fn compile(content: &str) -> CompileResult {
 
     // [WIP, todo]
     // - perform any transformations in core
-    todo!("transform core IR to STG IR");
-    todo!("codegen from STG IR");
+    // - transform core IR to STG IR
+    // - codegen from STG IR
     // - optionally invoke runtime
-
-    Ok(())
+    todo!("transform core IR to STG IR and generate code")
 }
 
 fn validate_no_builtin_function_shadowing(items: &[TopLevelItem]) -> Result<(), TyError> {

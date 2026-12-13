@@ -303,6 +303,7 @@ impl<A: Allocator> GC<A> {
         let node_header = self.mem_raw.ptr_at::<NodeInfo>(src_pointed_to_address);
         let max_avail = from_space.addr_end - src_pointed_to_address;
         let sz_bytes = unsafe { (*node_header).sz_bytes } as usize;
+        debug_assert!(sz_bytes >= size_of::<NodeInfo>() && sz_bytes <= max_avail);
 
         let dest = self
             .alloc_raw(sz_bytes)

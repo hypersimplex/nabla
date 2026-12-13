@@ -27,7 +27,7 @@ impl fmt::Display for Box<Doc> {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Indent(pub usize);
+pub(crate) struct Indent(pub usize);
 
 #[derive(Debug, Clone, Copy)]
 enum Mode {
@@ -101,11 +101,7 @@ impl Doc {
     }
 }
 
-pub(crate) fn pretty_print(
-    width_limit: usize,
-    mut pos: usize,
-    stack: &mut Vec<StackItem>,
-) -> String {
+fn pretty_print(width_limit: usize, mut pos: usize, stack: &mut Vec<StackItem>) -> String {
     let mut ret = String::new();
 
     while let Some(StackItem { indent, mode, doc }) = stack.pop() {
