@@ -21,12 +21,9 @@ use crate::runtime::gc;
 pub(crate) struct Stack(pub Vec<StackFrame>);
 
 /// managed memory region
-pub(crate) struct Heap<MemManager>
+pub(crate) struct ManagedHeap<MemManager>(pub MemManager)
 where
-    MemManager: Allocator + gc::CopyingGarbageCollector,
-{
-    alloc_gc: MemManager,
-}
+    MemManager: Allocator + gc::CopyingGarbageCollector;
 
 /// long-lived / static memory region
 pub(crate) struct MemStatic(pub Vec<u8>);
@@ -36,7 +33,7 @@ pub(crate) struct MemStatic(pub Vec<u8>);
 #[repr(C)]
 pub(crate) struct InfoTable {
     ty: TyClosure,
-    entry_code: CodeRegion, // for Con and PAP, the code does a return to the underlying continuation
+    entry_code: CodeRegionPtr, // for Con and PAP, the code does a return to the underlying continuation
     arity: u64, // applicable to Fun; PAP stores remaining arity and already-applied number of args in its payload on the heap
     // is_thunk_updatable: bool, // later optimization, default to true (overwrite thunk with an indirection closure/pointer to the evaluated result)
     tag_constr: u64, // tag discriminating variants of a data constructor for dispatching to an alternative
@@ -55,13 +52,14 @@ enum TyClosure {
 
 // reference to the memory region storing byte code of the closure
 #[repr(C)]
-pub(crate) struct CodeRegion(pub NonNull<u8>);
+pub(crate) struct CodeRegionPtr(pub NonNull<u8>);
 
-#[repr(C)]
+#[repr(usize)]
 pub(crate) enum StackFrame {
     ApplicationFrame,
     ContinuationFrame,
     UpdateFrame,
+    EndFrame, // enqueued as the first item on the stack
 }
 
 /// triggered by:
@@ -90,6 +88,9 @@ pub(crate) struct ApplicationFrame {
     num_args_stack: u64,
     //
     // arguments follow
+
+    // force alignment to word
+    _align: [usize; 0],
 }
 
 /// triggered by:
@@ -112,6 +113,9 @@ pub(crate) struct ContinuationFrame {
     sz_return_vector: u64,
     //
     // [env var] + return_vector follows
+
+    // force alignment to word
+    _align: [usize; 0],
 }
 
 /// triggered by:
@@ -128,6 +132,9 @@ pub(crate) struct ContinuationFrame {
 pub(crate) struct UpdateFrame {
     // address to the updatable closure on the heap
     addr_updatable_closure: NonNull<usize>,
+
+    // force alignment to word
+    _align: [usize; 0],
 }
 
 // data on the heap associated with a closure
@@ -141,5 +148,128 @@ struct Closure {
     //   func_closure_ptr
     //   n_args_applied
     //   n_args_remaining
-    //   args_applied[n_args_applied]
+    //   args_applied[n_args_applied],
+
+    // force alignment to word
+    _align: [usize; 0],
+}
+
+/// VM opcodes
+///
+/// dynamic runtime values are expected to be accessed via the stack/registers
+/// at runtime
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ByteCode {
+    // --
+    // unboxed Int64# arithmetic
+    Int64Add,
+    Int64Sub,
+    Int64Mul,
+    Int64Div,
+    Int64Neg,
+    // unboxed comparisons (returns a static Bool ptr)
+    Int64Eq,
+    Int64Lt,
+    Int64Le,
+    Int64Gt,
+    Int64Ge,
+
+    // --
+    // unboxed Float64# arithmetic
+    Float64Add,
+    Float64Sub,
+    Float64Mul,
+    Float64Div,
+    Float64Neg,
+    // unboxed comparisons (returns a static Bool ptr)
+    Float64Eq,
+    Float64Lt,
+    Float64Le,
+    Float64Gt,
+    Float64Ge,
+
+    // --
+    // unboxed Bytes# comparisons (returns a static Bool ptr)
+    BytesEq,
+    BytesLt,
+    BytesLe,
+    BytesGt,
+    BytesGe,
+
+    // --
+    // unboxed numeric conversions
+    Float64FromInt64,
+    Int64FromFloat64,
+
+    // --
+    // control & traps
+
+    // compile-time immediate operand: [target_pc: usize]
+    Jump,
+
+    // compile-time immediate operands: [target_pc: usize]
+    // pop static Bool ptr; jump if Bool.False
+    JumpIfFalse,
+
+    // error trap
+    FailMatch,
+
+    // --
+    // STG evaluation & continuations
+
+    // compile-time immediate operands: [cont_id: usize, n_scrut: usize]
+    // - cont_id: index into static ContInfo (return vector & saved alt-local layout)
+    // - n_scrut: count of top stack locals preserved above the new frame for scrutinee eval
+    PushContinuation,
+
+    // handles arity check (exact / over / under -> dynamic PAP);
+    // code pushes Application Frame when number of arguments > 0;
+    // code creates UpdateFrame when a thunk is encountered;
+    // code returns when WHNF value is encountered such as Cons
+    // and PAP/function when there is no application frame;
+    //
+    // compile-time immediate operands: [n_args: usize, ptr_bitmap: [usize; w]]
+    //   w = ceil(n_args / usize::BITS) inline bitmap words (0 when n_args == 0,
+    //   1 for 1..=64 args); copied inline into ApplicationFrame
+    EnterClosure,
+
+    // return closure address
+    ReturnAddr,
+
+    // return unboxed primitive scalar
+    ReturnPrim,
+
+    // --
+    // heap & closures (note: PAP is created dynamically inside EnterClosure)
+
+    // compile-time immediate operands: [info_id: usize]
+    // identifying the info table for the closure
+    HeapAllocClosure,
+
+    // compile-time immediate operands: [slot: usize]
+    PopulateClosure,
+
+    // push fields of top Cons onto active window of the current frame that contains locals/temporaries
+    UnpackCons,
+
+    // --
+    // locals & constants
+
+    // compile-time immediate operands: [lit_id: usize]
+    PushInt,
+
+    // compile-time immediate operands: [lit_id: usize]
+    PushFloat,
+
+    // compile-time immediate operands: [lit_id: usize]
+    PushBytes,
+
+    // compile-time immediate operands: [glob_id: usize]
+    // eg: nullary Cons, constant applicative form
+    PushGlobal,
+
+    // compile-time immediate operands: [slot: usize]
+    // copy from a relative offset to the current frame to the top of the stack
+    PushLocal,
 }
