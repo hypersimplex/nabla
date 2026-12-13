@@ -779,7 +779,7 @@ pub(crate) fn core_expr_from_lit_string(
 /// note: a variable at a use site may have specific types applied
 /// and we explicitly encode these as type arguments
 fn core_expr_from_variable(
-    core_ty_con_env: &CoreTyConEnv,
+    _core_ty_con_env: &CoreTyConEnv,
     expr: &TypedVVariable,
 ) -> CoreResult<CoreExpr> {
     let TypedVVariable {
@@ -897,7 +897,7 @@ fn core_case_alt_from_typed_v_case_alt(
 }
 
 fn core_case_alt_from_pattern_and_body(
-    core_ty_con_env: &CoreTyConEnv,
+    _core_ty_con_env: &CoreTyConEnv,
     pattern: &TypedVPattern,
     body: CoreExpr,
 ) -> CoreResult<CoreCaseAlt> {

@@ -136,7 +136,7 @@ pub fn init_v_var_ty_scheme_builtin_unary_minus(
 // note: mk_ty_bool resolves to the concrete Bool ADT
 pub fn init_v_var_ty_scheme_builtin_unary_not(
     env_v_var_to_ty_scheme: &mut EnvVVarToTyScheme,
-    ns: &mut TyVarNameSupply,
+    _ns: &mut TyVarNameSupply,
 ) {
     env_v_var_to_ty_scheme.insert(
         VVar::Named(VVarName {
@@ -340,7 +340,7 @@ pub fn init_v_var_ty_scheme_builtin_binary_eq(
 // note: mk_ty_bool resolves to the concrete Bool ADT
 pub fn init_v_var_ty_scheme_builtin_logical_and(
     env_v_var_to_ty_scheme: &mut EnvVVarToTyScheme,
-    ns: &mut TyVarNameSupply,
+    _ns: &mut TyVarNameSupply,
 ) {
     env_v_var_to_ty_scheme.insert(
         VVar::Named(VVarName {
@@ -362,7 +362,7 @@ pub fn init_v_var_ty_scheme_builtin_logical_and(
 // note: mk_ty_bool resolves to the concrete Bool ADT
 pub fn init_v_var_ty_scheme_builtin_logical_or(
     env_v_var_to_ty_scheme: &mut EnvVVarToTyScheme,
-    ns: &mut TyVarNameSupply,
+    _ns: &mut TyVarNameSupply,
 ) {
     env_v_var_to_ty_scheme.insert(
         VVar::Named(VVarName {

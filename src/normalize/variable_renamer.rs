@@ -199,9 +199,9 @@ fn rename_var_unique_let(
 }
 
 fn rename_var_unique_vvar(
-    ns: &mut VVarNameSupply,
+    _ns: &mut VVarNameSupply,
     vvar_outer_scope: &BTreeMap<VVar, VVar>,
-    lvl: u32, // 0 for top-level scope
+    _lvl: u32, // 0 for top-level scope
     vvar: &VVar,
 ) -> VExpr {
     // apply var substitution

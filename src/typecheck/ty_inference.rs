@@ -1491,7 +1491,7 @@ pub(crate) fn ty_check_let_typed(
 }
 
 // we follow the convention that let binding are always on the heap
-fn validate_no_unboxed_let_binding(pat: &TypedVPattern, rhs: &TypedVExpr) -> Result<(), TyError> {
+fn validate_no_unboxed_let_binding(_pat: &TypedVPattern, rhs: &TypedVExpr) -> Result<(), TyError> {
     if rhs.ty().is_unboxed_primitive() {
         return Err(TyError::UnboxedLetBinding {
             ty: rhs.ty().clone(),
