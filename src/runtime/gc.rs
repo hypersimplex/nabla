@@ -391,7 +391,7 @@ unsafe impl<A: Allocator> Allocator for GC<A> {
 }
 
 // define a trait for future specialization of different copying GCs
-pub(crate) trait CopyingGarbageCollector {
+pub(crate) trait CopyingGarbageCollector: Allocator {
     unsafe fn add_root_ptr<T>(&mut self, pointer_field: *mut *mut T);
     fn clear_roots(&mut self);
     fn recycle(&mut self);
