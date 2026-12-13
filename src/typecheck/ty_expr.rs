@@ -1,5 +1,4 @@
 use crate::parse::abstr_structures;
-use crate::parse::concrete_token;
 use crate::typecheck::ty_var_name::*;
 use crate::util::printer::*;
 use std::iter::IntoIterator;

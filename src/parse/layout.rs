@@ -3,8 +3,6 @@ use std::collections::*;
 use crate::parse::concrete_token::ConcreteToken;
 use crate::parse::loc::ConcreteTokenAndLoc;
 
-use super::concrete_token::*;
-use super::cur::*;
 use super::loc::*;
 use super::parser::{ParseError, ParseResult};
 

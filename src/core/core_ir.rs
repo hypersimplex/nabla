@@ -9,14 +9,11 @@ use crate::core::core_ty_con::*;
 use crate::core::core_ty_con_env::*;
 use crate::parse::concrete_token::*;
 use crate::parse::loc::*;
-use crate::typecheck::subst::*;
 use crate::typecheck::ty_expr::*;
-use crate::typecheck::ty_inference::*;
 use crate::typecheck::ty_scheme::*;
 use crate::typecheck::ty_var_name::*;
 use crate::typecheck::v_expr::*;
 use crate::typecheck::v_expr_typed::*;
-use crate::typecheck::v_var_name::*;
 use crate::typecheck::v_var_name_supply::VVarNameSupply;
 use crate::util::printer::*;
 

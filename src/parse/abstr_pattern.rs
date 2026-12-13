@@ -4,7 +4,7 @@ use super::abstr_structures::*;
 use super::concrete_token::*;
 use super::layout::{ParserToken, ParserTokenType};
 use super::loc::*;
-use super::parser::{ConcreteTokenSource, LayoutFeedback, LayoutItemParser, ParseError, Parser};
+use super::parser::{ConcreteTokenSource, LayoutItemParser, ParseError, Parser};
 
 #[derive(Debug)]
 pub enum PatternParseError {
@@ -535,6 +535,7 @@ impl<'stream, S: PatternTokenStream> PatternParser<'stream, S> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::parser::LayoutFeedback;
     use super::*;
     use crate::parse::lex::parse_content_to_concrete_tokens;
     use std::path::Path;

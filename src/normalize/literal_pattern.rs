@@ -1,9 +1,7 @@
 use crate::builtin::values::*;
 use crate::typecheck::env_v_var_to_ty_scheme::*;
-use crate::typecheck::ty_expr::*;
 use crate::typecheck::v_expr::*;
 use crate::typecheck::v_expr_typed::*;
-use crate::typecheck::v_var_name::*;
 use crate::typecheck::v_var_name_supply::*;
 
 /// desugar typed expression by eliminating literal range patterns in case expressions

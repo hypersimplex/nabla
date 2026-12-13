@@ -1,9 +1,6 @@
 /// persistent map
 use std::sync::Arc;
 
-#[cfg(test)]
-use std::collections::*;
-
 #[derive(Debug, Clone)]
 pub(crate) struct PersistentMap<K, V>(Option<PersistentMapInner<K, V>>);
 

@@ -1,7 +1,6 @@
 use crate::typecheck::ty_expr::*;
 use crate::typecheck::v_expr::*;
 use crate::typecheck::v_expr_typed::*;
-use crate::typecheck::v_var_name::*;
 use crate::typecheck::v_var_name_supply::*;
 
 use std::collections::*;
