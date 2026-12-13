@@ -28,8 +28,8 @@ fn rename_var_unique_aux(
         Application(x) => rename_var_unique_application(ns, vvar_outer_scope, lvl, x),
         Case(x) => rename_var_unique_case(ns, vvar_outer_scope, lvl, x),
         Let(x) => rename_var_unique_let(ns, vvar_outer_scope, lvl, x),
-        LitNumeric(x) => expr.clone(),
-        LitString(x) => expr.clone(),
+        LitNumeric(_x) => expr.clone(),
+        LitString(_x) => expr.clone(),
         Variable(x) => rename_var_unique_vvar(ns, vvar_outer_scope, lvl, x),
         Constructor(x) => rename_var_unique_constructor(ns, vvar_outer_scope, lvl, x),
     }
@@ -171,7 +171,7 @@ fn rename_var_unique_let(
 
     let mut vvar_unique_map = vvar_outer_scope.clone();
 
-    for (def_pat, def_v_expr, def_ty_annot) in defs.iter() {
+    for (def_pat, _def_v_expr, _def_ty_annot) in defs.iter() {
         let mut bound_vars = BTreeSet::new();
         def_pat.get_bound_vars(&mut bound_vars);
         for i in bound_vars {

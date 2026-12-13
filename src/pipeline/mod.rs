@@ -159,7 +159,7 @@ pub(crate) fn compile(content: &str) -> CompileResult {
         .map(|(key, _val)| (key.clone(), key.clone()))
         .collect();
 
-    for (idx, (_var_binder_for_fn, expr)) in funcs.iter_mut() {
+    for (_idx, (_var_binder_for_fn, expr)) in funcs.iter_mut() {
         *expr = rename_var_unique(&mut v_var_ns, &vvars_outer_scope, expr);
     }
 
@@ -223,7 +223,7 @@ pub(crate) fn compile(content: &str) -> CompileResult {
 
     println!("type checked functions --->>");
     for group in ty_check_results.iter() {
-        for (id, top_lvl_fn) in group.iter() {
+        for (_id, top_lvl_fn) in group.iter() {
             print!("{}", top_lvl_fn.to_doc());
             println!();
         }
@@ -234,7 +234,7 @@ pub(crate) fn compile(content: &str) -> CompileResult {
 
     println!("desugar patterns to appear only in case alt pattern binders..");
     for group in ty_check_results.iter_mut() {
-        for (id, top_lvl_fn) in group.iter_mut() {
+        for (_id, top_lvl_fn) in group.iter_mut() {
             top_lvl_fn.typed_expr = desugar_pattern(&mut v_var_ns, &top_lvl_fn.typed_expr);
         }
     }
@@ -242,7 +242,7 @@ pub(crate) fn compile(content: &str) -> CompileResult {
     // desugar record patterns and record constructor expressions to positional product forms
     println!("desugar record to product type");
     for group in ty_check_results.iter_mut() {
-        for (id, top_lvl_fn) in group.iter_mut() {
+        for (_id, top_lvl_fn) in group.iter_mut() {
             top_lvl_fn.typed_expr = desugar_record_to_product(&ty_env, &top_lvl_fn.typed_expr);
         }
     }
@@ -255,7 +255,7 @@ pub(crate) fn compile(content: &str) -> CompileResult {
 
     println!("normalize constructor wildcards to fresh variable binders..");
     for group in ty_check_results.iter_mut() {
-        for (id, top_lvl_fn) in group.iter_mut() {
+        for (_id, top_lvl_fn) in group.iter_mut() {
             top_lvl_fn.typed_expr =
                 normalize_case_constructor_wildcard(&mut v_var_ns, &top_lvl_fn.typed_expr);
         }
@@ -263,7 +263,7 @@ pub(crate) fn compile(content: &str) -> CompileResult {
 
     println!("flatten case expressions' nested patterns in constructor arguments..");
     for group in ty_check_results.iter_mut() {
-        for (id, top_lvl_fn) in group.iter_mut() {
+        for (_id, top_lvl_fn) in group.iter_mut() {
             top_lvl_fn.typed_expr =
                 normalize_case_constructor_unnest(&mut v_var_ns, &ty_env, &top_lvl_fn.typed_expr);
         }
@@ -271,7 +271,7 @@ pub(crate) fn compile(content: &str) -> CompileResult {
 
     println!("desugar case literal range pattern to case guard expression");
     for group in ty_check_results.iter_mut() {
-        for (id, top_lvl_fn) in group.iter_mut() {
+        for (_id, top_lvl_fn) in group.iter_mut() {
             top_lvl_fn.typed_expr = desugar_literal_range_pattern(
                 &mut v_var_ns,
                 &mut env_v_var_to_ty_scheme,
@@ -282,7 +282,7 @@ pub(crate) fn compile(content: &str) -> CompileResult {
 
     println!("desugar case literal pattern to case guard expression");
     for group in ty_check_results.iter_mut() {
-        for (id, top_lvl_fn) in group.iter_mut() {
+        for (_id, top_lvl_fn) in group.iter_mut() {
             top_lvl_fn.typed_expr = desugar_literal_pattern(
                 &mut v_var_ns,
                 &mut env_v_var_to_ty_scheme,
@@ -293,14 +293,14 @@ pub(crate) fn compile(content: &str) -> CompileResult {
 
     println!("desugar case guard to case expressions without guard expressions..");
     for group in ty_check_results.iter_mut() {
-        for (id, top_lvl_fn) in group.iter_mut() {
+        for (_id, top_lvl_fn) in group.iter_mut() {
             top_lvl_fn.typed_expr = desugar_case_guard(&mut v_var_ns, &top_lvl_fn.typed_expr);
         }
     }
 
     println!("normalize case variable patterns to let and wildcards..");
     for group in ty_check_results.iter_mut() {
-        for (id, top_lvl_fn) in group.iter_mut() {
+        for (_id, top_lvl_fn) in group.iter_mut() {
             top_lvl_fn.typed_expr = normalize_case_default(&top_lvl_fn.typed_expr);
         }
     }
@@ -309,7 +309,7 @@ pub(crate) fn compile(content: &str) -> CompileResult {
 
     println!("normalized/desugared --->>");
     for group in ty_check_results.iter() {
-        for (id, top_lvl_fn) in group.iter() {
+        for (_id, top_lvl_fn) in group.iter() {
             print!("{}", top_lvl_fn.to_doc());
             println!();
         }

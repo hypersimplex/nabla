@@ -79,7 +79,7 @@ fn assign_line_start(inputs: &[ConcreteTokenAndLoc]) -> Vec<ConcreteTokenAndLoc>
                     starts_a_line: false,
                 });
             }
-            other => {
+            _other => {
                 ret.push(ConcreteTokenAndLoc {
                     token: i.token.clone(),
                     loc: i.loc.clone(),

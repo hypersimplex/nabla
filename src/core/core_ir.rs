@@ -170,7 +170,7 @@ fn core_ty_subst(ty_expr: &CoreTy, ty_var: &TyVarName, ty_arg: &CoreTy) -> CoreT
                 ty_expr.clone()
             }
         }
-        TyConstructor(ty_con) => ty_expr.clone(),
+        TyConstructor(_ty_con) => ty_expr.clone(),
         App(ty_app) => {
             let CoreTyApp {
                 ty_fun,
@@ -511,7 +511,7 @@ pub(crate) fn core_typed_top_level_function_group(
     group: &BTreeMap<usize, TypedTopLevelFunction>,
 ) -> CoreResult<CoreTopLevelBindingGroup> {
     let mut ret = Vec::new();
-    for (id, top_lvl_function) in group.iter() {
+    for (_id, top_lvl_function) in group.iter() {
         ret.push(core_top_level_binding_from_typed_top_level_function(
             core_ty_con_env,
             ns,
@@ -576,7 +576,11 @@ pub(crate) fn core_expr_from_abstraction(
     ns: &mut VVarNameSupply,
     expr: &TypedVAbstrExpr,
 ) -> CoreResult<CoreExpr> {
-    let TypedVAbstrExpr { params, body, ty } = expr;
+    let TypedVAbstrExpr {
+        params,
+        body,
+        ty: _,
+    } = expr;
 
     let mut ty_abstraction = body.ty().clone();
     let mut core_expr = core_expr_from_typed_v_expr(core_ty_con_env, ns, body)?;
