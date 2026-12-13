@@ -401,7 +401,6 @@ fn parse_function_definition(
     parser: &mut LayoutItemParser<'_>,
     identifier: ConcreteTokenAndLoc,
 ) -> ParseResult<TopLevelItem> {
-    let mut patterns = Vec::new();
     let mut param_patterns = Vec::new();
     // collect function parameters/patterns
     while let Some(next) = parser.peek_concrete()? {
@@ -411,7 +410,6 @@ fn parse_function_definition(
         let pattern = parse_atom_pattern_source(parser).map_err(|e| {
             ParseError::message(format!("invalid function parameter: {:?}", e), None)
         })?;
-        patterns.push(pattern_token(&pattern));
         param_patterns.push(pattern);
     }
     // optionally parse type annotation
@@ -443,7 +441,6 @@ fn parse_function_definition(
     Ok(TopLevelItem::FunctionDefinition(TopLevelFunction {
         name: identifier,
         abstraction: AbstractionExpr {
-            pattern: patterns,
             param_patterns,
             expr: Box::new(body_expr),
             type_expr,
@@ -1019,20 +1016,9 @@ fn parse_let_def_item(item: &mut LayoutItemParser<'_>) -> ParseResult<(PatternEx
     }
     // for now, convert to a lambda if there are parameters on the LHS
     if !parameters.is_empty() {
-        let param_patterns = parameters;
-        let pattern_tokens = param_patterns
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                let mut token = pattern_token(p);
-                token.token = ConcreteToken::Iden(format!("__lambda_param_{i}"));
-                token
-            })
-            .collect();
         rhs = AExprAnnot {
             expr: AExpr::AbstractionExpression(AbstractionExpr {
-                pattern: pattern_tokens,
-                param_patterns,
+                param_patterns: parameters,
                 expr: Box::new(rhs),
                 type_expr: None,
             }),
@@ -1046,7 +1032,6 @@ fn parse_lambda_expr_source<S>(source: &mut S) -> ParseResult<AExprAnnot>
 where
     S: ConcreteTokenSource + LayoutGrammarSource + PatternTokenStream,
 {
-    let mut patterns = Vec::new();
     let mut param_patterns = Vec::new();
     loop {
         let next = source
@@ -1057,10 +1042,9 @@ where
         }
         let pattern = parse_atom_pattern_source(source)
             .map_err(|e| ParseError::message(format!("invalid lambda parameter: {:?}", e), None))?;
-        patterns.push(pattern_token(&pattern));
         param_patterns.push(pattern);
     }
-    if patterns.is_empty() {
+    if param_patterns.is_empty() {
         return Err(ParseError::message("lambda requires a parameter", None));
     }
     source.expect_concrete(&ConcreteToken::ArrowRight)?;
@@ -1068,33 +1052,12 @@ where
         parse_expr_source(source, 0)?.ok_or_else(|| ParseError::unexpected_eof("lambda body"))?;
     Ok(AExprAnnot {
         expr: AExpr::AbstractionExpression(AbstractionExpr {
-            pattern: patterns,
             param_patterns,
             expr: Box::new(body),
             type_expr: None,
         }),
         type_expr: None,
     })
-}
-
-fn pattern_token(pattern: &PatternExpr) -> ConcreteTokenAndLoc {
-    let token = match pattern {
-        PatternExpr::Wild => ConcreteToken::Underscore,
-        PatternExpr::Variable(t) => t.token.clone(),
-        PatternExpr::Literal(a) => match &a.expr {
-            AExpr::NumericExpr(x) => x.literal.token.clone(),
-            AExpr::StringExpr(x) => x.literal.token.clone(),
-            _ => ConcreteToken::Iden("_pattern".into()),
-        },
-        PatternExpr::Range { .. } => ConcreteToken::Iden("_range".into()),
-        PatternExpr::Constructor { constructor, .. } => constructor.token.clone(),
-        PatternExpr::Typed { pattern, .. } => return pattern_token(pattern),
-    };
-    ConcreteTokenAndLoc {
-        token,
-        loc: Location::dummy(),
-        starts_a_line: false,
-    }
 }
 
 #[cfg(test)]
@@ -1417,17 +1380,6 @@ mod tests {
 
                 match &rhs_unpack.expr {
                     super::AExpr::AbstractionExpression(abstr) => {
-                        assert_eq!(abstr.pattern.len(), 1);
-                        let super::ConcreteToken::Iden(name) = &abstr.pattern[0].token else {
-                            panic!(
-                                "expected generated identifier token, got {:?}",
-                                abstr.pattern[0].token
-                            );
-                        };
-                        assert!(
-                            name.starts_with("__lambda_param_"),
-                            "expected generated parameter name, got {name}"
-                        );
                         assert_eq!(abstr.param_patterns.len(), 1);
                         match &abstr.param_patterns[0] {
                             super::PatternExpr::Constructor {
@@ -1541,20 +1493,6 @@ mod tests {
 
                 match &rhs_pair.expr {
                     super::AExpr::AbstractionExpression(abstr) => {
-                        assert_eq!(abstr.pattern.len(), 2);
-                        for binder in &abstr.pattern {
-                            if let super::ConcreteToken::Iden(name) = &binder.token {
-                                assert!(
-                                    name.starts_with("__lambda_param_"),
-                                    "expected generated binder name, got {name}"
-                                );
-                            } else {
-                                panic!(
-                                    "expected generated identifier token, got {:?}",
-                                    binder.token
-                                );
-                            }
-                        }
                         assert_eq!(abstr.param_patterns.len(), 2);
                         match &abstr.param_patterns[0] {
                             super::PatternExpr::Constructor {

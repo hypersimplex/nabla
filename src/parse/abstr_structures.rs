@@ -389,19 +389,18 @@ impl DocPrinter for LetExpr {
 
 // eg:
 // let a :: Int64 = Int64 6
-// patterns: [a]
+// param_patterns: [a]
 // type: Int64
 // expr: Int64 6
 //
 // \x y z -> x + y + z
-// patterns: [x, y, z]
+// param_patterns: [x, y, z]
 // type: None
 // expr: x + y + z
 #[derive(Clone, Debug)]
 pub(crate) struct AbstractionExpr {
-    pub pattern: Vec<ConcreteTokenAndLoc>, // parameter tokens (verbatim); TODO: retire this?
-    pub param_patterns: Vec<PatternExpr>,  // original parameter patterns
-    pub expr: Box<AExprAnnot>,             // body of lambda
+    pub param_patterns: Vec<PatternExpr>, // original parameter patterns
+    pub expr: Box<AExprAnnot>,            // body of lambda
     pub type_expr: Option<ATypeExprComplex>, // optional type annotation
 }
 

@@ -45,7 +45,6 @@ fn v_expr_from_abstr_expr(
     v_var_supply: &mut VVarNameSupply,
 ) -> VExprAndTyAnnot {
     let abstr_structures::AbstractionExpr {
-        pattern: _,
         param_patterns,
         expr,
         type_expr,

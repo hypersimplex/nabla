@@ -79,6 +79,7 @@ impl Location {
     }
 
     // For testing purposes
+    #[cfg(test)]
     pub fn dummy() -> Self {
         Self::new(std::path::Path::new("test.sx"))
     }
