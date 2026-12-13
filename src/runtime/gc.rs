@@ -389,6 +389,7 @@ unsafe impl<A: Allocator> Allocator for GC<A> {
 }
 
 // define a trait for future specialization of different copying GCs
+#[expect(dead_code, reason = "WIP GC trait used by rt_constructs::ManagedHeap")]
 pub(crate) trait CopyingGarbageCollector: Allocator {
     unsafe fn add_root_ptr<T>(&mut self, pointer_field: *mut *mut T);
     fn clear_roots(&mut self);

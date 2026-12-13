@@ -1,6 +1,7 @@
 //! [WIP] internal constructs of STG repr (still in a tree-like form)
 //!
 //! the runtime portion is planned to be located in  `src/runtime/` directory
+#![expect(dead_code, reason = "WIP STG IR not yet wired into pipeline")]
 
 use std::collections::*;
 use std::sync::Arc;

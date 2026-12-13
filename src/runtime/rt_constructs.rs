@@ -10,6 +10,7 @@
 //! - co-design and modify GC interface
 //! - byte code design
 //! - interpreter
+#![expect(dead_code, reason = "WIP STG runtime constructs")]
 
 use std::alloc::Allocator;
 use std::ptr::NonNull;
