@@ -36,6 +36,7 @@ use std::collections::*;
 use std::path::Path;
 
 #[derive(Clone, Debug)]
+#[expect(dead_code, reason = "diagnostic fields inspected via Debug")]
 pub(crate) enum CompileError {
     Parse(ParseError),
     Type(TyError),

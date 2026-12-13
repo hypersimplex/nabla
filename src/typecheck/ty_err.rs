@@ -2,6 +2,7 @@ use crate::typecheck::ty_expr::TyExpr;
 use crate::typecheck::ty_var_name::TyVarName;
 
 #[derive(Debug, Clone)]
+#[expect(dead_code, reason = "diagnostic fields inspected via Debug")]
 pub(crate) enum TyError {
     UnknownConstructor {
         ty_name: Option<String>,

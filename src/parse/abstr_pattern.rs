@@ -7,6 +7,7 @@ use super::loc::*;
 use super::parser::{ConcreteTokenSource, LayoutItemParser, ParseError, Parser};
 
 #[derive(Debug)]
+#[expect(dead_code, reason = "diagnostic fields inspected via Debug")]
 pub enum PatternParseError {
     EmptyPattern,
     InvalidPattern(String),
