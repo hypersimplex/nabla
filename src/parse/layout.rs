@@ -85,6 +85,7 @@ pub(crate) enum LayoutCxt {
     ImplicitStart {
         id: LayoutId,
         column: usize,
+        #[expect(dead_code, reason = "diagnostic anchor for layout errors")]
         loc_anchor: Location,
     },
 
@@ -128,6 +129,7 @@ impl ParserToken {
             _ => false,
         }
     }
+    #[expect(dead_code, reason = "general ParserToken helper")]
     pub(crate) fn is_layout(&self) -> bool {
         !self.is_concrete()
     }

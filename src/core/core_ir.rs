@@ -352,6 +352,7 @@ impl CoreLiteral {
 
 #[derive(Clone, Debug)]
 pub(crate) struct CoreLitNumericIntegral {
+    #[expect(dead_code, reason = "source span metadata for diagnostics")]
     pub loc: Option<Location>,
 
     pub value: i64,
@@ -365,6 +366,7 @@ impl CoreLitNumericIntegral {
 
 #[derive(Clone, Debug)]
 pub(crate) struct CoreLitNumericFloat {
+    #[expect(dead_code, reason = "source span metadata for diagnostics")]
     pub loc: Option<Location>,
 
     pub value: f64,
@@ -378,6 +380,7 @@ impl CoreLitNumericFloat {
 
 #[derive(Clone, Debug)]
 pub(crate) struct CoreLitString {
+    #[expect(dead_code, reason = "source span metadata for diagnostics")]
     pub loc: Option<Location>,
 
     pub value: String,

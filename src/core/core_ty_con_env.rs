@@ -9,11 +9,13 @@ pub(crate) struct CoreTyConEnv {
 }
 
 impl CoreTyConEnv {
+    #[expect(dead_code, reason = "general CoreTyConEnv API")]
     pub fn new() -> Self {
         CoreTyConEnv {
             adts: HashMap::new(),
         }
     }
+    #[expect(dead_code, reason = "general CoreTyConEnv API")]
     pub fn has_adt(&self, name: &str) -> bool {
         self.adts.contains_key(name)
     }

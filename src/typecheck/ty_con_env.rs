@@ -124,6 +124,7 @@ impl TyConEnv {
         self.adts.contains_key(name)
     }
 
+    #[expect(dead_code, reason = "general TyConEnv helper")]
     pub fn add_adt(&mut self, adt: ADTDef) {
         self.adts.insert(adt.name.clone(), adt);
     }

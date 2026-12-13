@@ -606,6 +606,7 @@ impl LayoutItemParser<'_> {
         }
     }
 
+    #[expect(dead_code, reason = "general LayoutItemParser helper")]
     pub(crate) fn at_boundary(&mut self) -> ParseResult<bool> {
         Ok(self.peek_concrete()?.is_none())
     }

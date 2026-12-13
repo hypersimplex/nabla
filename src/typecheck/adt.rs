@@ -37,10 +37,12 @@ impl ADTDef {
         }
     }
 
+    #[expect(dead_code, reason = "general ADTDef helper")]
     pub fn is_product_type(&self) -> bool {
         self.constructors.len() == 1
     }
 
+    #[expect(dead_code, reason = "general ADTDef helper")]
     pub fn is_sum_type(&self) -> bool {
         self.constructors.len() > 1
     }

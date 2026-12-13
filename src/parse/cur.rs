@@ -68,6 +68,7 @@ impl<'a> Cur<'a> {
         }
     }
     ///go to beginning
+    #[cfg_attr(not(test), expect(dead_code, reason = "unit-tested cursor utility"))]
     pub fn reset(&mut self) {
         self.cursor.seek(std::io::SeekFrom::Start(0)).ok();
         self.pos_bytes = 0;
@@ -131,6 +132,7 @@ impl<'a> Cur<'a> {
     pub fn peek_forward(&self) -> Option<char> {
         self.peek_n(1).into_iter().next()
     }
+    #[cfg_attr(not(test), expect(dead_code, reason = "unit-tested cursor utility"))]
     pub fn peek_backward(&self) -> Option<char> {
         self.peek_n(-1).into_iter().next()
     }

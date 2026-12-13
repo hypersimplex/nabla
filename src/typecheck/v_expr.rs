@@ -102,6 +102,7 @@ pub(crate) struct VVarNameUniqued {
 
 #[derive(Clone, Debug)]
 pub(crate) struct VLitNumeric {
+    #[expect(dead_code, reason = "original literal token preserved for diagnostics")]
     pub token: concrete_token::ConcreteToken,
 
     // maybe None if compiler creates this internally from some optimization
@@ -288,6 +289,7 @@ pub(crate) enum VPatternLiteral {
 }
 
 impl VPatternLiteral {
+    #[expect(dead_code, reason = "general VPatternLiteral helper")]
     pub(crate) fn ty(&self) -> TyExpr {
         use VPatternLiteral::*;
         match self {

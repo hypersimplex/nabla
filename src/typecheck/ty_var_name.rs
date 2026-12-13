@@ -23,6 +23,7 @@ pub(crate) struct TyVarNameUserDefined {
     pub token: concrete_token::ConcreteToken,
 
     // maybe None if compiler creates this
+    #[expect(dead_code, reason = "source span metadata for diagnostics")]
     pub loc: Option<loc::Location>,
 }
 

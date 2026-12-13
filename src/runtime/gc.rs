@@ -76,6 +76,7 @@ impl NodeInfo {
         }
     }
     // starting address of non-pointer data (right after NodeInfo and all `num_ptrs` pointer fields)
+    #[cfg_attr(not(test), expect(dead_code, reason = "WIP runtime payload helper"))]
     unsafe fn ptr_payload_origin(node: NonNull<Self>) -> *mut u8 {
         unsafe {
             // get start of address right after NodeInfo and cast inner type to any
@@ -213,6 +214,7 @@ impl<A: Allocator> GC<A> {
     ///   - an address outside of mem slab (which is left untouched / not applicable for copying)
     ///   - start address of a live `NodeInfo`-headed object allocated in this GC
     ///     with valid meta data
+    #[cfg_attr(not(test), expect(dead_code, reason = "WIP GC root registration API"))]
     pub unsafe fn add_to_roots_addr(&mut self, pointer_field: *mut usize) {
         unsafe {
             self.add_root_ptr(pointer_field.cast::<*mut u8>());

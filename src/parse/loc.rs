@@ -91,6 +91,7 @@ impl Location {
         ret
     }
     /// helper to create a 0-width virtual location
+    #[expect(dead_code, reason = "general Location helper")]
     pub fn to_zero_width_end(&self) -> Self {
         let mut ret = self.clone();
         ret.span_start = ret.span_end;

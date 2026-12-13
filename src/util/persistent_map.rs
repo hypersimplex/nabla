@@ -26,12 +26,14 @@ impl<K: Clone + Ord, V: Clone> PersistentMap<K, V> {
             Some(x) => x.get(key),
         }
     }
+    #[expect(dead_code, reason = "general PersistentMap API")]
     pub(crate) fn in_order(&self) -> Vec<(K, V)> {
         match &self.0 {
             None => Vec::new(),
             Some(x) => x.in_order(),
         }
     }
+    #[expect(dead_code, reason = "general PersistentMap API")]
     pub(crate) fn len(&self) -> usize {
         match &self.0 {
             None => 0,

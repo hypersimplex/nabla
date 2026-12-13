@@ -753,6 +753,10 @@ pub(crate) enum AExpr {
     AbstractionExpression(AbstractionExpr),
     CaseExpression(CaseExpr),
     ApplyExpression(AppExpr),
+    #[expect(
+        dead_code,
+        reason = "placeholder for future multi-line block/do-notation"
+    )]
     BlockExpression(BlockExpr), // placeholder for possibly supporting multi-line constructs like do-notation
     ConstructorExpression(ConstructorExpr), // WIP: ADT constructor application
 }

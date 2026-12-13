@@ -63,6 +63,10 @@ impl From<CoreError> for CompileError {
 
 type CompileResult = Result<(), CompileError>;
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "WIP compiler entry point not yet public")
+)]
 pub(crate) fn compile(content: &str) -> CompileResult {
     let lexed_output = parse_content_to_concrete_tokens(Path::new("dummy_path"), content)?;
 
