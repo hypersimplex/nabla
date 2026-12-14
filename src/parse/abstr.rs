@@ -596,7 +596,6 @@ where
                         loc: operator.loc.clone(),
                         starts_a_line: false,
                     },
-                    builtin: Some(info.expr_type),
                 }),
                 type_expr: None,
             };
@@ -729,10 +728,7 @@ where
                 }))
             } else {
                 Ok(Some(AExprAnnot {
-                    expr: AExpr::IdentifierExpression(IdenExpr {
-                        iden: token,
-                        builtin: None,
-                    }),
+                    expr: AExpr::IdentifierExpression(IdenExpr { iden: token }),
                     type_expr: None,
                 }))
             }
@@ -804,7 +800,6 @@ where
                         loc: operator.loc,
                         starts_a_line: false,
                     },
-                    builtin: Some(info.expr_type),
                 }),
                 type_expr: None,
             };

@@ -1,4 +1,3 @@
-use crate::parse::abstr_structures;
 use crate::typecheck::ty_var_name::*;
 use crate::util::printer::*;
 use std::iter::IntoIterator;
@@ -94,74 +93,6 @@ impl TyConBuiltin {
 pub(crate) struct TyApplication {
     pub ty_func: Box<TyExpr>,
     pub ty_arg: Box<TyExpr>,
-}
-
-// TODO: determine if these should be defined here
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum FnBuiltin {
-    UnaryPlus,
-    UnaryNegate,
-    UnaryLogicalNot,
-    BinaryAdd,
-    BinarySub,
-    BinaryMul,
-    BinaryDiv,
-    BinaryLess,
-    BinaryLessEqual,
-    BinaryGreater,
-    BinaryGreaterEqual,
-    BinaryEqual,
-    LogicalAnd,
-    LogicalOr,
-    MatchFail,
-    PrimConvertInt64FromFloat64,
-    PrimConvertFloat64FromInt64,
-    // unboxed Int64# primitive ops
-    PrimAddInt64,
-    PrimSubInt64,
-    PrimMulInt64,
-    PrimDivInt64,
-    PrimNegInt64,
-    PrimEqInt64,
-    PrimLtInt64,
-    PrimLteInt64,
-    PrimGtInt64,
-    PrimGteInt64,
-    // unboxed Float64# primitive ops
-    PrimAddFloat64,
-    PrimSubFloat64,
-    PrimMulFloat64,
-    PrimDivFloat64,
-    PrimNegFloat64,
-    PrimEqFloat64,
-    PrimLtFloat64,
-    PrimLteFloat64,
-    PrimGtFloat64,
-    PrimGteFloat64,
-    ConvertInt64FromFloat64,
-    ConvertFloat64FromInt64,
-}
-
-impl From<&abstr_structures::BuiltinExprType> for FnBuiltin {
-    fn from(expr_type: &abstr_structures::BuiltinExprType) -> Self {
-        use abstr_structures::BuiltinExprType::*;
-        match expr_type {
-            UnaryPlus => FnBuiltin::UnaryPlus,
-            UnaryNegate => FnBuiltin::UnaryNegate,
-            UnaryLogicalNot => FnBuiltin::UnaryLogicalNot,
-            BinaryAdd => FnBuiltin::BinaryAdd,
-            BinarySub => FnBuiltin::BinarySub,
-            BinaryMul => FnBuiltin::BinaryMul,
-            BinaryDiv => FnBuiltin::BinaryDiv,
-            BinaryLess => FnBuiltin::BinaryLess,
-            BinaryLessEqual => FnBuiltin::BinaryLessEqual,
-            BinaryGreater => FnBuiltin::BinaryGreater,
-            BinaryGreaterEqual => FnBuiltin::BinaryGreaterEqual,
-            BinaryEqual => FnBuiltin::BinaryEqual,
-            LogicalAnd => FnBuiltin::LogicalAnd,
-            LogicalOr => FnBuiltin::LogicalOr,
-        }
-    }
 }
 
 // utility helpers ---

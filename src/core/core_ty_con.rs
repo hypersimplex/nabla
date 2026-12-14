@@ -116,7 +116,6 @@ pub(crate) fn get_vvar_for_adt_constructor_fn(
     let vvar = VVar::Named(VVarName {
         token: ConcreteToken::Iden(constructor_name),
         loc: None,
-        builtin: None,
     });
 
     CoreExpr::Variable(CoreVar::ValueVariable(CoreVVar {

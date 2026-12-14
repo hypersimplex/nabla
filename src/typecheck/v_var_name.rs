@@ -1,6 +1,5 @@
 use crate::parse::concrete_token::ConcreteToken;
 use crate::parse::loc::Location;
-use crate::typecheck::ty_expr::*;
 use crate::util::printer::*;
 
 #[derive(Clone, Debug, Eq)]
@@ -9,14 +8,10 @@ pub(crate) struct VVarName {
 
     // maybe None if compiler creates this
     pub loc: Option<Location>,
-
-    // TODO: determine if this is the best place for it
-    pub builtin: Option<FnBuiltin>,
 }
 impl PartialEq for VVarName {
     fn eq(&self, other: &Self) -> bool {
-        // compare strictly by token identity so local binders (builtin: None)
-        // properly shadow global builtins (builtin: Some)
+        // compare strictly by token identity (ignoring source location)
         self.token.eq(&other.token)
     }
 }

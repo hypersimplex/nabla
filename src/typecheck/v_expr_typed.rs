@@ -1,12 +1,13 @@
 //! value level constructs with required type annotation, produced after type
 //! checking/inference
 
+use crate::builtin::fn_builtin::FnBuiltin;
+use crate::builtin::values::builtin_vvar;
 use crate::typecheck::ty_con_env::TyConEnv;
 use crate::typecheck::ty_expr::*;
 use crate::typecheck::ty_scheme::*;
 use crate::typecheck::ty_var_name::TyVarName;
 use crate::typecheck::v_expr::*;
-use crate::typecheck::v_var_name::VVarName;
 use crate::util::printer::*;
 
 #[derive(Clone, Debug)]
@@ -268,11 +269,7 @@ pub(crate) fn mk_var_pat(var: &VVar, ty: &TyExpr) -> TypedVPattern {
 pub(crate) fn mk_match_fail_expr(ty: &TyExpr) -> TypedVExpr {
     let ty_var = TyVarName::Auto(0);
     TypedVExpr::Variable(TypedVVariable {
-        var: VVar::Named(VVarName {
-            token: crate::parse::concrete_token::ConcreteToken::Iden("match_fail".to_string()),
-            loc: None,
-            builtin: Some(FnBuiltin::MatchFail),
-        }),
+        var: builtin_vvar(FnBuiltin::MatchFail),
         ty: ty.clone(),
         ty_args: vec![ty.clone()],
         ty_schematic: TyScheme {

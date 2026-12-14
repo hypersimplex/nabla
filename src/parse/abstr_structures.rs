@@ -181,37 +181,14 @@ impl DocPrinter for DataSum {
 
 // note: identifier / literal / expression inside parentheses is primary expression / atom
 
-// non-atomic/primary expression types
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum BuiltinExprType {
-    //prefix:
-    UnaryPlus,
-    UnaryNegate,
-    UnaryLogicalNot,
-    //infix:
-    BinaryAdd,
-    BinarySub,
-    BinaryMul,
-    BinaryDiv,
-    BinaryLess,
-    BinaryLessEqual,
-    BinaryGreater,
-    BinaryGreaterEqual,
-    BinaryEqual,
-    LogicalAnd,
-    LogicalOr,
-}
-
 #[derive(Clone, Debug)]
 pub(crate) struct PrefixOpInfo {
-    pub expr_type: BuiltinExprType,
     pub rbp: usize,
     pub builtin_token: ConcreteToken,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct InfixOpInfo {
-    pub expr_type: BuiltinExprType,
     pub lbp: usize,
     pub rbp: usize,
     pub builtin_token: ConcreteToken,
@@ -220,17 +197,14 @@ pub(crate) struct InfixOpInfo {
 pub(crate) fn prefix_op_info(token: &ConcreteToken) -> Option<PrefixOpInfo> {
     match token {
         ConcreteToken::Exclamation => Some(PrefixOpInfo {
-            expr_type: BuiltinExprType::UnaryLogicalNot,
             rbp: 54,
             builtin_token: ConcreteToken::UnaryNot,
         }),
         ConcreteToken::Minus => Some(PrefixOpInfo {
-            expr_type: BuiltinExprType::UnaryNegate,
             rbp: 56,
             builtin_token: ConcreteToken::UnaryMinus,
         }),
         ConcreteToken::Plus => Some(PrefixOpInfo {
-            expr_type: BuiltinExprType::UnaryPlus,
             rbp: 58,
             builtin_token: ConcreteToken::UnaryPlus,
         }),
@@ -241,67 +215,56 @@ pub(crate) fn prefix_op_info(token: &ConcreteToken) -> Option<PrefixOpInfo> {
 pub(crate) fn infix_op_info(token: &ConcreteToken) -> Option<InfixOpInfo> {
     match token {
         ConcreteToken::Star => Some(InfixOpInfo {
-            expr_type: BuiltinExprType::BinaryMul,
             lbp: 50,
             rbp: 51,
             builtin_token: ConcreteToken::BinaryMul,
         }),
         ConcreteToken::FwdSlash => Some(InfixOpInfo {
-            expr_type: BuiltinExprType::BinaryDiv,
             lbp: 50,
             rbp: 51,
             builtin_token: ConcreteToken::BinaryDiv,
         }),
         ConcreteToken::Plus => Some(InfixOpInfo {
-            expr_type: BuiltinExprType::BinaryAdd,
             lbp: 46,
             rbp: 47,
             builtin_token: ConcreteToken::BinaryPlus,
         }),
         ConcreteToken::Minus => Some(InfixOpInfo {
-            expr_type: BuiltinExprType::BinarySub,
             lbp: 46,
             rbp: 47,
             builtin_token: ConcreteToken::BinaryMinus,
         }),
         ConcreteToken::AngleL => Some(InfixOpInfo {
-            expr_type: BuiltinExprType::BinaryLess,
             lbp: 44,
             rbp: 45,
             builtin_token: ConcreteToken::AngleL,
         }),
         ConcreteToken::LessEqual => Some(InfixOpInfo {
-            expr_type: BuiltinExprType::BinaryLessEqual,
             lbp: 44,
             rbp: 45,
             builtin_token: ConcreteToken::LessEqual,
         }),
         ConcreteToken::AngleR => Some(InfixOpInfo {
-            expr_type: BuiltinExprType::BinaryGreater,
             lbp: 44,
             rbp: 45,
             builtin_token: ConcreteToken::AngleR,
         }),
         ConcreteToken::GreaterEqual => Some(InfixOpInfo {
-            expr_type: BuiltinExprType::BinaryGreaterEqual,
             lbp: 44,
             rbp: 45,
             builtin_token: ConcreteToken::GreaterEqual,
         }),
         ConcreteToken::EqualEqual => Some(InfixOpInfo {
-            expr_type: BuiltinExprType::BinaryEqual,
             lbp: 44,
             rbp: 45,
             builtin_token: ConcreteToken::EqualEqual,
         }),
         ConcreteToken::And => Some(InfixOpInfo {
-            expr_type: BuiltinExprType::LogicalAnd,
             lbp: 40,
             rbp: 41,
             builtin_token: ConcreteToken::BinaryAnd,
         }),
         ConcreteToken::Or => Some(InfixOpInfo {
-            expr_type: BuiltinExprType::LogicalOr,
             lbp: 38,
             rbp: 39,
             builtin_token: ConcreteToken::BinaryOr,
@@ -338,7 +301,6 @@ impl DocPrinter for LiteralStringExpr {
 #[derive(Clone, Debug)]
 pub(crate) struct IdenExpr {
     pub iden: ConcreteTokenAndLoc,
-    pub builtin: Option<BuiltinExprType>,
 }
 
 impl DocPrinter for IdenExpr {

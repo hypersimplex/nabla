@@ -1,3 +1,4 @@
+use crate::builtin::fn_builtin;
 use crate::builtin::types::*;
 use crate::builtin::values;
 use crate::core::core_err::*;
@@ -117,7 +118,6 @@ pub(crate) fn compile(content: &str) -> CompileResult {
             let var_binder_for_fn = VVar::Named(VVarName {
                 token: name.token.clone(),
                 loc: Some(name.loc.clone()),
-                builtin: None,
             });
 
             if seen_top_level_fn_names.contains(&var_binder_for_fn) {
@@ -348,28 +348,18 @@ pub(crate) fn compile(content: &str) -> CompileResult {
 
 fn validate_no_builtin_function_shadowing(items: &[TopLevelItem]) -> Result<(), TyError> {
     for item in items.iter() {
-        match item {
-            TopLevelItem::FunctionDefinition(def) => {
-                if let ConcreteToken::Iden(name) = &def.name.token {
-                    if values::resolve_builtin_fn(name).is_some() {
-                        return Err(TyError::Unexpected(format!(
-                            "top level function `{name}` conflicts with builtin function at {:?}",
-                            def.name.loc
-                        )));
-                    }
-                }
+        let (kind, ident) = match item {
+            TopLevelItem::FunctionDefinition(def) => ("top level function", &def.name),
+            TopLevelItem::FunctionSignature(sig) => ("function signature", &sig.identifier),
+            _ => continue,
+        };
+        if let ConcreteToken::Iden(name) = &ident.token {
+            if fn_builtin::resolve_builtin_fn(name).is_some() {
+                return Err(TyError::Unexpected(format!(
+                    "{kind} `{name}` conflicts with builtin function at {:?}",
+                    ident.loc
+                )));
             }
-            TopLevelItem::FunctionSignature(sig) => {
-                if let ConcreteToken::Iden(name) = &sig.identifier.token {
-                    if values::resolve_builtin_fn(name).is_some() {
-                        return Err(TyError::Unexpected(format!(
-                            "function signature `{name}` conflicts with builtin function at {:?}",
-                            sig.identifier.loc
-                        )));
-                    }
-                }
-            }
-            _ => {}
         }
     }
     Ok(())
@@ -397,7 +387,6 @@ fn insert_declared_fun_signatures(
                 let v_var = VVar::Named(VVarName {
                     token: sig.identifier.token.clone(),
                     loc: Some(sig.identifier.loc.clone()),
-                    builtin: None,
                 });
                 env.insert(v_var, ty_scheme);
             }
