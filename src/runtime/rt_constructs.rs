@@ -21,6 +21,25 @@ use crate::runtime::gc;
 /// for now reserve max size of stack up front
 pub(crate) struct Stack(pub Vec<StackFrame>);
 
+/// [todo]
+/// used for return convention of STG, where
+/// it stores the value from the return
+pub(crate) struct Registers {
+    pub prim_i64: i64,
+    pub prim_f64: f64,
+    pub ptr: usize,
+}
+
+impl Registers {
+    pub fn new() -> Self {
+        Self {
+            prim_i64: 0i64,
+            prim_f64: 0f64,
+            ptr: 0usize,
+        }
+    }
+}
+
 /// managed memory region
 pub(crate) struct ManagedHeap<MemManager>(pub MemManager)
 where
@@ -34,12 +53,24 @@ pub(crate) struct MemStatic(pub Vec<u8>);
 #[repr(C)]
 pub(crate) struct InfoTable {
     ty: TyClosure,
-    entry_code: CodeRegionPtr, // for Con and PAP, the code does a return to the underlying continuation
-    arity: u64, // applicable to Fun; PAP stores remaining arity and already-applied number of args in its payload on the heap
-    // is_thunk_updatable: bool, // later optimization, default to true (overwrite thunk with an indirection closure/pointer to the evaluated result)
-    tag_constr: u64, // tag discriminating variants of a data constructor for dispatching to an alternative
-    num_ptrs: u64, // number of pointers contained at beginning of closure's payload that points to within the heap; not applicable to dynamic closure (eg: PAP)
-    num_unboxed_prim: u64, // number of non-pointer words following the `num_ptrs` pointers in the closure's payload; not applicable to dynamic clsure (eg: PAP)
+
+    // for Con and PAP, the code does a return to the underlying continuation
+    entry_code: CodeRegionPtr,
+
+    // applicable to Fun; PAP stores remaining arity and already-applied number of args in its payload on the heap
+    arity: u64,
+
+    // tag discriminating variants of a data constructor for dispatching to an alternative
+    tag_constr: u64,
+
+    // number of total words in the payload section of the closure
+    //
+    // ceil(`num_payload_words` / sizeof(word)) bitmap words immediately follow
+    // where each bit in the bitmap indicates:
+    //   0 : not a pointer
+    //   1 : is a pointer
+    // which is used by the garbage collector
+    num_payload_words: u64,
 }
 
 #[repr(C)]
@@ -159,7 +190,9 @@ struct Closure {
 ///
 /// dynamic runtime values are expected to be accessed via the stack/registers
 /// at runtime
-#[repr(u8)]
+///
+/// using usize for simplicity
+#[repr(usize)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ByteCode {
     // --
@@ -192,6 +225,8 @@ pub(crate) enum ByteCode {
 
     // --
     // unboxed Bytes# comparisons (returns a static Bool ptr)
+    //
+    // this needs an address and length info
     BytesEq,
     BytesLt,
     BytesLe,
@@ -219,31 +254,55 @@ pub(crate) enum ByteCode {
     // --
     // STG evaluation & continuations
 
+    // used when case expression is encountered
+    //
     // compile-time immediate operands: [cont_id: usize, n_scrut: usize]
     // - cont_id: index into static ContInfo (return vector & saved alt-local layout)
     // - n_scrut: count of top stack locals preserved above the new frame for scrutinee eval
+    //
+    // [todo]: continuation info structure
     PushContinuation,
 
-    // handles arity check (exact / over / under -> dynamic PAP);
-    // code pushes Application Frame when number of arguments > 0;
-    // code creates UpdateFrame when a thunk is encountered;
-    // code returns when WHNF value is encountered such as Cons
-    // and PAP/function when there is no application frame;
-    //
-    // compile-time immediate operands: [n_args: usize, ptr_bitmap: [usize; w]]
-    //   w = ceil(n_args / usize::BITS) inline bitmap words (0 when n_args == 0,
-    //   1 for 1..=64 args); copied inline into ApplicationFrame
+    // closure's code may:
+    // - create UpdateFrame when a thunk is encountered
+    // - returns when WHNF value is encountered such as Cons and PAP/function
+    //   when there is no application frame
     EnterClosure,
 
+    // function call / application
+    //
+    // using the eval / apply approach where we check at callsite the arity
+    // check:
+    // - exact: enter function with exact arguments (no Application Frame required)
+    // - over: create a Application Frame in order to store excess arguments
+    // - under: dynamically create a partial application (PAP)
+    //
+    // arity is queried via info table of the closure (or in the dynamic payload
+    // for PAP)
+    //
+    // we store meta info about the excess arguments when new Application Frame
+    // is required; this is used by the garbage collector for memory management
+    //
+    // compile-time immediate operands: [n_args: usize, ptr_bitmap: [usize; w], args: [usize; n_args]]
+    //   w = ceil(n_args / usize::BITS);
+    // note: bitmaps are inlined into ApplicationFrame, right before arguments
+    Apply,
+
     // return closure address
+    //
+    // store the address into a designated register
     ReturnAddr,
 
     // return unboxed primitive scalar
+    //
+    // store the primitive value into a designated register
     ReturnPrim,
 
     // --
     // heap & closures (note: PAP is created dynamically inside EnterClosure)
 
+    // can be triggered by let expression
+    //
     // compile-time immediate operands: [info_id: usize]
     // identifying the info table for the closure
     HeapAllocClosure,
