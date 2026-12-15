@@ -233,9 +233,11 @@ fn mk_builtin_typed_vexpr_binary(
 ) -> TypedVExpr {
     let vvar = builtin_vvar(builtin);
     let ty_scheme = env.get(&vvar).unwrap();
+    let callable_ty =
+        mk_ty_arrow_multi(vec![expr1.ty().clone(), expr2.ty().clone()], ret_ty.clone());
     let callable = TypedVExpr::Variable(TypedVVariable {
         var: vvar,
-        ty: (*ty_scheme.ty_expr).clone(),
+        ty: callable_ty,
         ty_args: ty_args.to_vec(),
         ty_schematic: ty_scheme.clone(),
     });
