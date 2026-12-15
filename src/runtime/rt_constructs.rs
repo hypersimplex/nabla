@@ -316,11 +316,11 @@ pub(crate) enum ByteCode {
     // --
     // locals & constants
 
-    // compile-time immediate operands: [lit_id: usize]
-    PushInt,
+    // compile-time immediate operand: [val: i64] (inline 64-bit word in code_region)
+    PushIntImm,
 
-    // compile-time immediate operands: [lit_id: usize]
-    PushFloat,
+    // compile-time immediate operand: [val: f64] (inline 64-bit word in code_region)
+    PushFloatImm,
 
     // compile-time immediate operands: [lit_id: usize]
     PushBytes,

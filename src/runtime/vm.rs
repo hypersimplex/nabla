@@ -8,6 +8,7 @@ use std::ptr;
 pub(crate) fn run(code_region: &Vec<usize>, static_mem_region: &Vec<usize>) {
     // todo: adjust this size
     // 64 MiB
+    // planned: use unified stack layout with StackFrame headers and payload
     let mut stack: Vec<usize> = Vec::new();
     stack.reserve((1usize << 26) / std::mem::size_of::<usize>());
 
@@ -319,12 +320,12 @@ pub(crate) fn run(code_region: &Vec<usize>, static_mem_region: &Vec<usize>) {
                 // todo: determine where is top Cons located at?
                 todo!();
             }
-            PushInt => {
+            PushIntImm => {
                 let v = code_region[pc + 1] as i64;
                 stack.push(v.cast_unsigned() as usize);
                 pc += 2;
             }
-            PushFloat => {
+            PushFloatImm => {
                 let v = f64::from_bits(code_region[pc + 1] as u64);
                 stack.push(v.to_bits() as usize);
                 pc += 2;
