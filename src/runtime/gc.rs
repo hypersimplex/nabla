@@ -15,7 +15,7 @@
 //! notes/todos:
 //! - currently not thread-safe
 //! - needs to be further changed for low-impedance integration with the STG runtime
-//!
+//!   - [TODO] change to scan over bitmap words for detecting which parts of payload are pointers
 use std::alloc::{AllocError, Allocator, Global, Layout};
 use std::cell::Cell;
 use std::mem::{ManuallyDrop, align_of, size_of};
