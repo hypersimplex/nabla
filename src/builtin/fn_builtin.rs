@@ -1,6 +1,12 @@
+//! builtin operations grouped by compiler stage and lowering boundary:
+//! - `BuiltinOp`: surface operators (overloaded or `Bool`)
+//! - `ConversionOp`: boxed numeric conversions
+//! - `PrimOp`: unboxed primitive operations; lowered 1-to-1 to `StgPrimFn` in Core-to-STG
+//! - `TrapOp`: runtime error
+
 use crate::parse::concrete_token::ConcreteToken;
 
-/// surface operators (overloaded/boxed; lowered before STG codegen)
+/// surface operators (overloaded or boolean; lowered away in Core before STG)
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum BuiltinOp {
     UnaryPlus,
@@ -20,25 +26,6 @@ pub(crate) enum BuiltinOp {
 }
 
 impl BuiltinOp {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            BuiltinOp::UnaryPlus => "+",
-            BuiltinOp::UnaryNegate => "-",
-            BuiltinOp::UnaryLogicalNot => "!",
-            BuiltinOp::BinaryAdd => "+",
-            BuiltinOp::BinarySub => "-",
-            BuiltinOp::BinaryMul => "*",
-            BuiltinOp::BinaryDiv => "/",
-            BuiltinOp::BinaryLess => "<",
-            BuiltinOp::BinaryLessEqual => "<=",
-            BuiltinOp::BinaryGreater => ">",
-            BuiltinOp::BinaryGreaterEqual => ">=",
-            BuiltinOp::BinaryEqual => "==",
-            BuiltinOp::LogicalAnd => "&&",
-            BuiltinOp::LogicalOr => "||",
-        }
-    }
-
     pub(crate) fn token(self) -> ConcreteToken {
         match self {
             BuiltinOp::UnaryPlus => ConcreteToken::UnaryPlus,
@@ -59,7 +46,8 @@ impl BuiltinOp {
     }
 }
 
-/// unboxed primitive operations (1-to-1 with STG machine primops)
+/// surface unboxed primitive operations (planned: lowered 1-to-1 to
+/// `StgPrimFn` in Core-to-STG)
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum PrimOp {
     // Int64# ops
@@ -90,7 +78,7 @@ pub(crate) enum PrimOp {
 }
 
 impl PrimOp {
-    pub(crate) const ALL: &'static [PrimOp] = &[
+    const ALL: &'static [PrimOp] = &[
         PrimOp::AddInt64,
         PrimOp::SubInt64,
         PrimOp::MulInt64,
@@ -117,14 +105,14 @@ impl PrimOp {
 
     pub(crate) fn from_name(name: &str) -> Option<PrimOp> {
         for &op in PrimOp::ALL {
-            if op.as_str() == name {
+            if op.name() == name {
                 return Some(op);
             }
         }
         None
     }
 
-    pub(crate) fn as_str(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             PrimOp::AddInt64 => "prim_add_int64",
             PrimOp::SubInt64 => "prim_sub_int64",
@@ -152,48 +140,64 @@ impl PrimOp {
     }
 }
 
-/// builtin value-level operations across compiler stages
+/// boxed numeric conversion operations
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum FnBuiltin {
-    Op(BuiltinOp),
-    Prim(PrimOp),
-    ConvertInt64FromFloat64,
-    ConvertFloat64FromInt64,
+pub(crate) enum ConversionOp {
+    Int64FromFloat64,
+    Float64FromInt64,
+}
+
+impl ConversionOp {
+    const ALL: &'static [ConversionOp] = &[
+        ConversionOp::Int64FromFloat64,
+        ConversionOp::Float64FromInt64,
+    ];
+
+    pub(crate) fn from_name(name: &str) -> Option<ConversionOp> {
+        for &op in Self::ALL {
+            if op.name() == name {
+                return Some(op);
+            }
+        }
+        None
+    }
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            ConversionOp::Int64FromFloat64 => "int64_from_float64",
+            ConversionOp::Float64FromInt64 => "float64_from_int64",
+        }
+    }
+}
+
+/// runtime traps
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum TrapOp {
     MatchFail,
 }
 
-impl FnBuiltin {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            FnBuiltin::Op(op) => op.as_str(),
-            FnBuiltin::Prim(prim) => prim.as_str(),
-            FnBuiltin::ConvertInt64FromFloat64 => "int64_from_float64",
-            FnBuiltin::ConvertFloat64FromInt64 => "float64_from_int64",
-            FnBuiltin::MatchFail => "match_fail",
+impl TrapOp {
+    const ALL: &'static [TrapOp] = &[TrapOp::MatchFail];
+
+    pub(crate) fn from_name(name: &str) -> Option<TrapOp> {
+        for &op in Self::ALL {
+            if op.name() == name {
+                return Some(op);
+            }
         }
+        None
     }
 
-    pub(crate) fn token(self) -> ConcreteToken {
+    pub(crate) fn name(self) -> &'static str {
         match self {
-            FnBuiltin::Op(op) => op.token(),
-            other => ConcreteToken::Iden(other.as_str().to_string()),
+            TrapOp::MatchFail => "match_fail",
         }
     }
 }
 
-/// resolve builtin function name to `FnBuiltin`
-pub(crate) fn resolve_builtin_fn(name: &str) -> Option<FnBuiltin> {
-    if let Some(prim) = PrimOp::from_name(name) {
-        return Some(FnBuiltin::Prim(prim));
-    }
-    if name == FnBuiltin::ConvertInt64FromFloat64.as_str() {
-        return Some(FnBuiltin::ConvertInt64FromFloat64);
-    }
-    if name == FnBuiltin::ConvertFloat64FromInt64.as_str() {
-        return Some(FnBuiltin::ConvertFloat64FromInt64);
-    }
-    if name == FnBuiltin::MatchFail.as_str() {
-        return Some(FnBuiltin::MatchFail);
-    }
-    None
+/// check whether `name` is a reserved builtin function identifier
+pub(crate) fn is_reserved_builtin_name(name: &str) -> bool {
+    PrimOp::from_name(name).is_some()
+        || ConversionOp::from_name(name).is_some()
+        || TrapOp::from_name(name).is_some()
 }

@@ -354,7 +354,7 @@ fn validate_no_builtin_function_shadowing(items: &[TopLevelItem]) -> Result<(), 
             _ => continue,
         };
         if let ConcreteToken::Iden(name) = &ident.token {
-            if fn_builtin::resolve_builtin_fn(name).is_some() {
+            if fn_builtin::is_reserved_builtin_name(name) {
                 return Err(TyError::Unexpected(format!(
                     "{kind} `{name}` conflicts with builtin function at {:?}",
                     ident.loc

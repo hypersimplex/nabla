@@ -1,4 +1,5 @@
-use crate::builtin::fn_builtin::{BuiltinOp, FnBuiltin, PrimOp};
+use crate::builtin::fn_builtin::{BuiltinOp, ConversionOp, PrimOp, TrapOp};
+use crate::parse::concrete_token::ConcreteToken;
 use crate::typecheck::env_v_var_to_ty_scheme::*;
 use crate::typecheck::ty_expr::*;
 use crate::typecheck::ty_scheme::*;
@@ -7,85 +8,101 @@ use crate::typecheck::v_expr::*;
 use crate::typecheck::v_expr_typed::*;
 use crate::typecheck::v_var_name::*;
 
-pub(crate) fn builtin_vvar(builtin: FnBuiltin) -> VVar {
-    VVar::Named(VVarName {
-        token: builtin.token(),
-        loc: None,
-    })
+fn token_vvar(token: ConcreteToken) -> VVar {
+    VVar::Named(VVarName { token, loc: None })
 }
 
-// initialize all builtin values (operators, functions) in the given environment
+fn builtin_op_vvar(op: BuiltinOp) -> VVar {
+    token_vvar(op.token())
+}
+
+fn ident_vvar(name: &str) -> VVar {
+    token_vvar(ConcreteToken::Iden(name.to_string()))
+}
+
+pub(crate) fn trap_vvar(trap: TrapOp) -> VVar {
+    ident_vvar(trap.name())
+}
+
+// initialize all builtin values across stage categories in the given environment
 pub fn init_builtin_values(env: &mut EnvVVarToTyScheme, ns: &mut TyVarNameSupply) {
-    // arithmetic & logical operators
-    register_poly_unary(env, ns, FnBuiltin::Op(BuiltinOp::UnaryPlus));
-    register_poly_binary(env, ns, FnBuiltin::Op(BuiltinOp::BinaryAdd));
-    register_poly_unary(env, ns, FnBuiltin::Op(BuiltinOp::UnaryNegate));
-    register_mono_unary(
-        env,
-        FnBuiltin::Op(BuiltinOp::UnaryLogicalNot),
-        mk_ty_bool(),
-        mk_ty_bool(),
-    );
-    register_poly_binary(env, ns, FnBuiltin::Op(BuiltinOp::BinarySub));
-    register_poly_binary(env, ns, FnBuiltin::Op(BuiltinOp::BinaryMul));
-    register_poly_binary(env, ns, FnBuiltin::Op(BuiltinOp::BinaryDiv));
+    init_builtin_ops(env, ns);
+    init_trap_ops(env, ns);
+    init_prim_ops(env);
+    init_conversion_ops(env);
+}
+
+fn init_builtin_ops(env: &mut EnvVVarToTyScheme, ns: &mut TyVarNameSupply) {
+    // arithmetic operators
+    register_poly_unary(env, ns, BuiltinOp::UnaryPlus);
+    register_poly_binary(env, ns, BuiltinOp::BinaryAdd);
+    register_poly_unary(env, ns, BuiltinOp::UnaryNegate);
+    register_poly_binary(env, ns, BuiltinOp::BinarySub);
+    register_poly_binary(env, ns, BuiltinOp::BinaryMul);
+    register_poly_binary(env, ns, BuiltinOp::BinaryDiv);
 
     // polymorphic comparison operators: forall a. a -> a -> Bool
-    register_poly_cmp(env, ns, FnBuiltin::Op(BuiltinOp::BinaryLess));
-    register_poly_cmp(env, ns, FnBuiltin::Op(BuiltinOp::BinaryLessEqual));
-    register_poly_cmp(env, ns, FnBuiltin::Op(BuiltinOp::BinaryGreater));
-    register_poly_cmp(env, ns, FnBuiltin::Op(BuiltinOp::BinaryGreaterEqual));
-    register_poly_cmp(env, ns, FnBuiltin::Op(BuiltinOp::BinaryEqual));
+    register_poly_cmp(env, ns, BuiltinOp::BinaryLess);
+    register_poly_cmp(env, ns, BuiltinOp::BinaryLessEqual);
+    register_poly_cmp(env, ns, BuiltinOp::BinaryGreater);
+    register_poly_cmp(env, ns, BuiltinOp::BinaryGreaterEqual);
+    register_poly_cmp(env, ns, BuiltinOp::BinaryEqual);
 
-    // boolean operators: Bool -> Bool -> Bool
+    // boolean operators
+    register_mono_unary(
+        env,
+        builtin_op_vvar(BuiltinOp::UnaryLogicalNot),
+        mk_ty_bool(),
+        mk_ty_bool(),
+    );
     register_mono_binary(
         env,
-        FnBuiltin::Op(BuiltinOp::LogicalAnd),
+        builtin_op_vvar(BuiltinOp::LogicalAnd),
         mk_ty_bool(),
         mk_ty_bool(),
         mk_ty_bool(),
     );
     register_mono_binary(
         env,
-        FnBuiltin::Op(BuiltinOp::LogicalOr),
+        builtin_op_vvar(BuiltinOp::LogicalOr),
         mk_ty_bool(),
         mk_ty_bool(),
         mk_ty_bool(),
     );
+}
 
+fn init_trap_ops(env: &mut EnvVVarToTyScheme, ns: &mut TyVarNameSupply) {
     // match failure trap: forall a. a
     let ty_var_any = ns.generate();
     env.insert(
-        builtin_vvar(FnBuiltin::MatchFail),
+        trap_vvar(TrapOp::MatchFail),
         TyScheme {
             ty_vars_schematic: vec![ty_var_any.clone()],
             ty_expr: Box::new(TyExpr::TyVar(ty_var_any)),
         },
     );
+}
 
-    // unboxed primitive ops
-    init_unboxed_primitive_ops(env);
-
-    // boxed numeric conversions
+fn init_conversion_ops(env: &mut EnvVVarToTyScheme) {
     register_mono_unary(
         env,
-        FnBuiltin::ConvertInt64FromFloat64,
+        ident_vvar(ConversionOp::Int64FromFloat64.name()),
         mk_ty_float64(),
         mk_ty_int64(),
     );
     register_mono_unary(
         env,
-        FnBuiltin::ConvertFloat64FromInt64,
+        ident_vvar(ConversionOp::Float64FromInt64.name()),
         mk_ty_int64(),
         mk_ty_float64(),
     );
 }
 
 // forall a. a -> a
-fn register_poly_unary(env: &mut EnvVVarToTyScheme, ns: &mut TyVarNameSupply, builtin: FnBuiltin) {
+fn register_poly_unary(env: &mut EnvVVarToTyScheme, ns: &mut TyVarNameSupply, op: BuiltinOp) {
     let tv = ns.generate();
     env.insert(
-        builtin_vvar(builtin),
+        builtin_op_vvar(op),
         TyScheme {
             ty_vars_schematic: vec![tv.clone()],
             ty_expr: Box::new(mk_ty_arrow(TyExpr::TyVar(tv.clone()), TyExpr::TyVar(tv))),
@@ -94,10 +111,10 @@ fn register_poly_unary(env: &mut EnvVVarToTyScheme, ns: &mut TyVarNameSupply, bu
 }
 
 // forall a. a -> a -> a
-fn register_poly_binary(env: &mut EnvVVarToTyScheme, ns: &mut TyVarNameSupply, builtin: FnBuiltin) {
+fn register_poly_binary(env: &mut EnvVVarToTyScheme, ns: &mut TyVarNameSupply, op: BuiltinOp) {
     let tv = ns.generate();
     env.insert(
-        builtin_vvar(builtin),
+        builtin_op_vvar(op),
         TyScheme {
             ty_vars_schematic: vec![tv.clone()],
             ty_expr: Box::new(mk_ty_arrow_multi(
@@ -109,10 +126,10 @@ fn register_poly_binary(env: &mut EnvVVarToTyScheme, ns: &mut TyVarNameSupply, b
 }
 
 // forall a. a -> a -> Bool
-fn register_poly_cmp(env: &mut EnvVVarToTyScheme, ns: &mut TyVarNameSupply, builtin: FnBuiltin) {
+fn register_poly_cmp(env: &mut EnvVVarToTyScheme, ns: &mut TyVarNameSupply, op: BuiltinOp) {
     let tv = ns.generate();
     env.insert(
-        builtin_vvar(builtin),
+        builtin_op_vvar(op),
         TyScheme {
             ty_vars_schematic: vec![tv.clone()],
             ty_expr: Box::new(mk_ty_arrow_multi(
@@ -123,14 +140,9 @@ fn register_poly_cmp(env: &mut EnvVVarToTyScheme, ns: &mut TyVarNameSupply, buil
     );
 }
 
-fn register_mono_unary(
-    env: &mut EnvVVarToTyScheme,
-    builtin: FnBuiltin,
-    arg_ty: TyExpr,
-    ret_ty: TyExpr,
-) {
+fn register_mono_unary(env: &mut EnvVVarToTyScheme, vvar: VVar, arg_ty: TyExpr, ret_ty: TyExpr) {
     env.insert(
-        builtin_vvar(builtin),
+        vvar,
         TyScheme {
             ty_vars_schematic: Vec::new(),
             ty_expr: Box::new(mk_ty_arrow(arg_ty, ret_ty)),
@@ -140,13 +152,13 @@ fn register_mono_unary(
 
 fn register_mono_binary(
     env: &mut EnvVVarToTyScheme,
-    builtin: FnBuiltin,
+    vvar: VVar,
     arg1_ty: TyExpr,
     arg2_ty: TyExpr,
     ret_ty: TyExpr,
 ) {
     env.insert(
-        builtin_vvar(builtin),
+        vvar,
         TyScheme {
             ty_vars_schematic: Vec::new(),
             ty_expr: Box::new(mk_ty_arrow_multi(vec![arg1_ty, arg2_ty], ret_ty)),
@@ -154,7 +166,7 @@ fn register_mono_binary(
     );
 }
 
-fn init_unboxed_primitive_ops(env: &mut EnvVVarToTyScheme) {
+fn init_prim_ops(env: &mut EnvVVarToTyScheme) {
     let i64_ops: [(PrimOp, fn() -> TyExpr); 9] = [
         (PrimOp::AddInt64, mk_ty_unboxed_int64),
         (PrimOp::SubInt64, mk_ty_unboxed_int64),
@@ -169,7 +181,7 @@ fn init_unboxed_primitive_ops(env: &mut EnvVVarToTyScheme) {
     for (prim, ret_fn) in i64_ops {
         register_mono_binary(
             env,
-            FnBuiltin::Prim(prim),
+            ident_vvar(prim.name()),
             mk_ty_unboxed_int64(),
             mk_ty_unboxed_int64(),
             ret_fn(),
@@ -177,7 +189,7 @@ fn init_unboxed_primitive_ops(env: &mut EnvVVarToTyScheme) {
     }
     register_mono_unary(
         env,
-        FnBuiltin::Prim(PrimOp::NegInt64),
+        ident_vvar(PrimOp::NegInt64.name()),
         mk_ty_unboxed_int64(),
         mk_ty_unboxed_int64(),
     );
@@ -196,7 +208,7 @@ fn init_unboxed_primitive_ops(env: &mut EnvVVarToTyScheme) {
     for (prim, ret_fn) in f64_ops {
         register_mono_binary(
             env,
-            FnBuiltin::Prim(prim),
+            ident_vvar(prim.name()),
             mk_ty_unboxed_float64(),
             mk_ty_unboxed_float64(),
             ret_fn(),
@@ -204,34 +216,34 @@ fn init_unboxed_primitive_ops(env: &mut EnvVVarToTyScheme) {
     }
     register_mono_unary(
         env,
-        FnBuiltin::Prim(PrimOp::NegFloat64),
+        ident_vvar(PrimOp::NegFloat64.name()),
         mk_ty_unboxed_float64(),
         mk_ty_unboxed_float64(),
     );
 
     register_mono_unary(
         env,
-        FnBuiltin::Prim(PrimOp::Int64FromFloat64),
+        ident_vvar(PrimOp::Int64FromFloat64.name()),
         mk_ty_unboxed_float64(),
         mk_ty_unboxed_int64(),
     );
     register_mono_unary(
         env,
-        FnBuiltin::Prim(PrimOp::Float64FromInt64),
+        ident_vvar(PrimOp::Float64FromInt64.name()),
         mk_ty_unboxed_int64(),
         mk_ty_unboxed_float64(),
     );
 }
 
-fn mk_builtin_typed_vexpr_binary(
+fn mk_binary_op_expr(
     env: &EnvVVarToTyScheme,
-    builtin: FnBuiltin,
+    op: BuiltinOp,
     ty_args: &[TyExpr],
     expr1: &TypedVExpr,
     expr2: &TypedVExpr,
     ret_ty: TyExpr,
 ) -> TypedVExpr {
-    let vvar = builtin_vvar(builtin);
+    let vvar = builtin_op_vvar(op);
     let ty_scheme = env.get(&vvar).unwrap();
     let callable_ty =
         mk_ty_arrow_multi(vec![expr1.ty().clone(), expr2.ty().clone()], ret_ty.clone());
@@ -248,7 +260,7 @@ fn mk_builtin_typed_vexpr_binary(
     })
 }
 
-pub(crate) fn mk_builtin_typed_vexpr_cmp(
+fn mk_cmp_op_expr(
     env: &EnvVVarToTyScheme,
     op: BuiltinOp,
     expr1: &TypedVExpr,
@@ -262,14 +274,7 @@ pub(crate) fn mk_builtin_typed_vexpr_cmp(
             | BuiltinOp::BinaryGreaterEqual
             | BuiltinOp::BinaryEqual
     ));
-    mk_builtin_typed_vexpr_binary(
-        env,
-        FnBuiltin::Op(op),
-        &[expr1.ty().clone()],
-        expr1,
-        expr2,
-        mk_ty_bool(),
-    )
+    mk_binary_op_expr(env, op, &[expr1.ty().clone()], expr1, expr2, mk_ty_bool())
 }
 
 pub(crate) fn mk_builtin_typed_vexpr_gt(
@@ -277,7 +282,7 @@ pub(crate) fn mk_builtin_typed_vexpr_gt(
     expr1: &TypedVExpr,
     expr2: &TypedVExpr,
 ) -> TypedVExpr {
-    mk_builtin_typed_vexpr_cmp(env, BuiltinOp::BinaryGreater, expr1, expr2)
+    mk_cmp_op_expr(env, BuiltinOp::BinaryGreater, expr1, expr2)
 }
 
 pub(crate) fn mk_builtin_typed_vexpr_ge(
@@ -285,7 +290,7 @@ pub(crate) fn mk_builtin_typed_vexpr_ge(
     expr1: &TypedVExpr,
     expr2: &TypedVExpr,
 ) -> TypedVExpr {
-    mk_builtin_typed_vexpr_cmp(env, BuiltinOp::BinaryGreaterEqual, expr1, expr2)
+    mk_cmp_op_expr(env, BuiltinOp::BinaryGreaterEqual, expr1, expr2)
 }
 
 pub(crate) fn mk_builtin_typed_vexpr_lt(
@@ -293,7 +298,7 @@ pub(crate) fn mk_builtin_typed_vexpr_lt(
     expr1: &TypedVExpr,
     expr2: &TypedVExpr,
 ) -> TypedVExpr {
-    mk_builtin_typed_vexpr_cmp(env, BuiltinOp::BinaryLess, expr1, expr2)
+    mk_cmp_op_expr(env, BuiltinOp::BinaryLess, expr1, expr2)
 }
 
 pub(crate) fn mk_builtin_typed_vexpr_le(
@@ -301,7 +306,7 @@ pub(crate) fn mk_builtin_typed_vexpr_le(
     expr1: &TypedVExpr,
     expr2: &TypedVExpr,
 ) -> TypedVExpr {
-    mk_builtin_typed_vexpr_cmp(env, BuiltinOp::BinaryLessEqual, expr1, expr2)
+    mk_cmp_op_expr(env, BuiltinOp::BinaryLessEqual, expr1, expr2)
 }
 
 pub(crate) fn mk_builtin_typed_vexpr_eq(
@@ -309,7 +314,7 @@ pub(crate) fn mk_builtin_typed_vexpr_eq(
     expr1: &TypedVExpr,
     expr2: &TypedVExpr,
 ) -> TypedVExpr {
-    mk_builtin_typed_vexpr_cmp(env, BuiltinOp::BinaryEqual, expr1, expr2)
+    mk_cmp_op_expr(env, BuiltinOp::BinaryEqual, expr1, expr2)
 }
 
 pub(crate) fn mk_builtin_typed_vexpr_logical_and(
@@ -317,12 +322,5 @@ pub(crate) fn mk_builtin_typed_vexpr_logical_and(
     expr1: &TypedVExpr,
     expr2: &TypedVExpr,
 ) -> TypedVExpr {
-    mk_builtin_typed_vexpr_binary(
-        env,
-        FnBuiltin::Op(BuiltinOp::LogicalAnd),
-        &[],
-        expr1,
-        expr2,
-        mk_ty_bool(),
-    )
+    mk_binary_op_expr(env, BuiltinOp::LogicalAnd, &[], expr1, expr2, mk_ty_bool())
 }
