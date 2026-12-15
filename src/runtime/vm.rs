@@ -348,6 +348,18 @@ pub(crate) fn run(code_region: &Vec<usize>, static_mem_region: &Vec<usize>) {
                 stack.push(val);
                 pc += 2;
             }
+            PushRegPtr => {
+                stack.push(regs.ptr);
+                pc += 1;
+            }
+            PushRegInt => {
+                stack.push(regs.prim_i64.cast_unsigned() as usize);
+                pc += 1;
+            }
+            PushRegFloat => {
+                stack.push(regs.prim_f64.to_bits() as usize);
+                pc += 1;
+            }
         }
     }
 }

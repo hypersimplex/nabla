@@ -332,4 +332,16 @@ pub(crate) enum ByteCode {
     // compile-time immediate operands: [slot: usize]
     // copy from a relative offset to the current frame to the top of the stack
     PushLocal,
+
+    // --
+    // registers -> stack
+
+    // push closure address from `regs.ptr` onto the stack
+    PushRegPtr,
+
+    // push unboxed Int64# from `regs.prim_i64` onto the stack
+    PushRegInt,
+
+    // push unboxed Float64# from `regs.prim_f64` onto the stack
+    PushRegFloat,
 }
