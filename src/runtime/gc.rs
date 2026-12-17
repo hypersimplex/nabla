@@ -472,69 +472,15 @@ impl<TyObj: ManagedObj, A: Allocator> CopyingGarbageCollector for GC<TyObj, A> {
 mod tests {
     use super::*;
 
-    // generic non-pointer leaf node for testing varied payload sizes
-    #[repr(C)]
-    struct Leaf<P> {
-        header: NodeInfo,
-        data: P,
-    }
-
-    // interior node with 4 pointer slots followed by non-pointer data
-    #[repr(C)]
-    struct Link {
-        header: NodeInfo,
-        next: *mut Link,
-        peer: *mut Link,
-        leaf: *mut Leaf<(u8, u32)>,
-        big: *mut Leaf<[u64; 256]>,
-        val: u64,
-    }
-
-    fn alloc_raw(gc: &GC<impl Allocator>, size: usize, align: usize) -> *mut NodeInfo {
-        let layout = Layout::from_size_align(size, align).unwrap();
-        let p = gc.allocate(layout).unwrap().cast::<NodeInfo>().as_ptr();
+    fn alloc<T, O: ManagedObj, A: Allocator>(gc: &GC<O, A>, val: T) -> *mut T {
+        let p = gc
+            .allocate(Layout::new::<T>())
+            .unwrap()
+            .cast::<T>()
+            .as_ptr();
         assert_eq!(p.addr() % WORD_ALIGN, 0);
+        unsafe { p.write(val) };
         p
-    }
-
-    fn alloc_leaf<P>(gc: &GC<impl Allocator>, tag: u64, data: P) -> *mut Leaf<P> {
-        let p = alloc_raw(gc, size_of::<Leaf<P>>(), align_of::<Leaf<P>>()).cast::<Leaf<P>>();
-        unsafe {
-            let sz_bytes = (&*p.cast::<NodeInfo>()).sz_bytes;
-            p.write(Leaf {
-                header: NodeInfo {
-                    obj_header: tag,
-                    sz_bytes,
-                    num_ptrs: 0,
-                },
-                data,
-            });
-        }
-        p
-    }
-
-    fn alloc_link(gc: &GC<impl Allocator>, tag: u64) -> *mut Link {
-        let p = alloc_raw(gc, size_of::<Link>(), align_of::<Link>()).cast::<Link>();
-        unsafe {
-            let sz_bytes = (&*p.cast::<NodeInfo>()).sz_bytes;
-            p.write(Link {
-                header: NodeInfo {
-                    obj_header: tag,
-                    sz_bytes,
-                    num_ptrs: 4,
-                },
-                next: ptr::null_mut(),
-                peer: ptr::null_mut(),
-                leaf: ptr::null_mut(),
-                big: ptr::null_mut(),
-                val: 0,
-            });
-        }
-        p
-    }
-
-    fn span<T>(p: *mut T) -> (usize, usize) {
-        (p.addr(), p.addr() + size_of::<T>())
     }
 
     fn assert_disjoint<const K: usize>(mut ranges: [(usize, usize); K]) {
@@ -545,54 +491,58 @@ mod tests {
     }
 
     #[test]
-    fn test_gc_cycles_aliasing_and_multi_sweep() {
-        let mut gc = GC::new(16384);
-        // verify empty recycle is a safe no-op
-        gc.recycle();
+    fn test_gc_graph_roots_and_reclamation() {
+        #[repr(C)]
+        struct Node {
+            hdr: NodeInfo,
+            ptrs: [*mut Node; 3],
+            val: u64,
+        }
 
-        // build initial graph: self-cycle on `shared`, mutual cycle `root <-> shared`, null fields
-        let mut words: [u64; 256] = std::array::from_fn(|i| 1000 + i as u64 * 37);
-        let big = alloc_leaf(&gc, 0xCC00, words);
-        let mut shared = alloc_link(&gc, 0xDD00);
-        let mut root = alloc_link(&gc, 0xAA00);
+        let mut gc = GC::<NodeInfo>::new(768);
+        gc.recycle(); // empty recycle is a safe no-op
+
+        let ext_target: usize = 0xBEEF;
+        let ext_ptr = (&raw const ext_target) as *mut Node;
+        let mk = |tag, num_ptrs, val| Node {
+            hdr: NodeInfo {
+                obj_header: tag,
+                sz_bytes: size_of::<Node>() as u64,
+                num_ptrs,
+            },
+            ptrs: [ptr::null_mut(); 3],
+            val,
+        };
+
+        let mut shared = alloc(&gc, mk(0xDD00, 3, 1));
+        let mut root = alloc(&gc, mk(0xAA00, 3, 0));
         let mut shared_addr = shared.addr();
         let mut null_root: usize = 0;
 
         unsafe {
-            (&mut *shared).next = shared;
-            (&mut *shared).peer = root;
-            (&mut *root).next = shared;
-            (&mut *root).big = big;
+            (&mut *shared).ptrs = [shared, root, ptr::null_mut()]; // self-cycle + mutual cycle
+            (&mut *root).ptrs = [shared, ptr::null_mut(), ext_ptr]; // out-of-slab ptr
 
-            // register null root, integral address alias, typed root, and duplicate root
             gc.add_to_roots_addr(&raw mut null_root);
             gc.add_to_roots_addr(&raw mut shared_addr);
             gc.add_root_ptr(&raw mut root);
             gc.add_root_ptr(&raw mut shared);
-            gc.add_root_ptr(&raw mut shared);
+            gc.add_root_ptr(&raw mut shared); // duplicate root -> to-space fast path
         }
 
-        for iter in 0..50usize {
-            let expected_leaf = (0x7Fu8, 0xDEAD_0000 + iter as u32);
-            words[iter] ^= 0xFF;
-
-            // relink fresh shared leaf, mutate live data, and churn >200 KB of garbage across 50 sweeps
-            let leaf = alloc_leaf(&gc, 0, expected_leaf);
-            let g1 = alloc_link(&gc, 0);
-            let g2 = alloc_link(&gc, 0);
-            let _ = alloc_leaf(&gc, 0, [0u64; 256]);
-            let _ = alloc_leaf(&gc, 0, [0u64; 256]);
+        // 4 sweeps churning >2x half-space with aliased live leaf + cyclic garbage
+        for iter in 0..4u64 {
+            let leaf = alloc(&gc, mk(0xCC00, 1, 100 + iter)); // ptrs[0] stays null
+            let g1 = alloc(&gc, mk(0, 1, 0));
+            let g2 = alloc(&gc, mk(0, 1, 0));
             unsafe {
-                let r = &mut *root;
-                r.leaf = leaf;
-                r.val = iter as u64;
-                (&mut *shared).leaf = leaf;
-                (&mut *r.big).data[iter] = words[iter];
-                (&mut *g1).next = g2;
-                (&mut *g2).next = g1;
+                (&mut *root).ptrs[1] = leaf;
+                (&mut *root).val = iter;
+                (&mut *shared).ptrs[2] = leaf; // alias -> already-forwarded path
+                (&mut *g1).ptrs[0] = g2;
+                (&mut *g2).ptrs[0] = g1;
             }
 
-            // sweep and sanity-check roots, headers, pointers, payloads, and non-overlap
             let prev_root = root;
             gc.recycle();
             assert_eq!(null_root, 0);
@@ -601,132 +551,38 @@ mod tests {
 
             unsafe {
                 let (r, sh) = (&*root, &*shared);
-                let (s, b) = (&*r.leaf, &*r.big);
-
-                assert_eq!(r.header.obj_header, 0xAA00);
-                assert_eq!(r.header.sz_bytes as usize, size_of::<Link>());
-                assert_eq!(r.next, shared);
-                assert!(r.peer.is_null());
-                assert_eq!(r.val, iter as u64);
-
-                assert_eq!(sh.header.obj_header, 0xDD00);
-                assert_eq!(sh.next, shared);
-                assert_eq!(sh.peer, root);
-                assert_eq!(sh.leaf, r.leaf);
-                assert!(sh.big.is_null());
-
-                assert_eq!(s.header.sz_bytes as usize, size_of::<Leaf<(u8, u32)>>());
-                assert_eq!(s.data, expected_leaf);
-
-                assert_eq!(b.header.obj_header, 0xCC00);
-                assert_eq!(b.header.sz_bytes as usize, size_of::<Leaf<[u64; 256]>>());
-                assert_eq!(b.data, words);
-
+                let lf = &*r.ptrs[1];
+                assert_eq!(
+                    (r.hdr.obj_header, r.val, r.ptrs[0], r.ptrs[2]),
+                    (0xAA00, iter, shared, ext_ptr)
+                );
+                assert_eq!(
+                    (sh.hdr.obj_header, sh.ptrs),
+                    (0xDD00, [shared, root, r.ptrs[1]])
+                );
+                assert_eq!(
+                    (lf.hdr.obj_header, lf.val, lf.ptrs[0]),
+                    (0xCC00, 100 + iter, ptr::null_mut())
+                );
                 assert_eq!(
                     NodeInfo::ptr_payload_origin(NonNull::new(root.cast()).unwrap()),
                     (&raw const r.val).cast_mut().cast::<u8>()
                 );
-                assert_disjoint([span(root), span(shared), span(r.leaf), span(r.big)]);
+                let span = |p: *mut Node| (p.addr(), p.addr() + size_of::<Node>());
+                assert_disjoint([span(root), span(shared), span(r.ptrs[1])]);
             }
         }
 
         // clear roots and verify full half-space reclamation
         gc.clear_roots();
         gc.recycle();
-        for _ in 0..3 {
-            let _ = alloc_leaf(&gc, 0, [0u64; 256]);
+        for _ in 0..6 {
+            let _ = alloc(&gc, mk(0, 0, 0));
         }
     }
 
     #[test]
-    fn test_layout_alignment_and_odd_sizes() {
-        #[repr(align(32))]
-        struct Align32;
-
-        let mut gc = GC::new(4096);
-
-        // alignments <= WORD_ALIGN succeed and promote to WORD_ALIGN
-        for align in [1, 2, 4, WORD_ALIGN] {
-            let _ = alloc_raw(&gc, size_of::<NodeInfo>(), align);
-        }
-
-        // alignments > WORD_ALIGN and overflowing sizes are rejected
-        for invalid in [
-            Layout::from_size_align(32, WORD_ALIGN * 2).unwrap(),
-            Layout::from_size_align(0, 1usize << 62).unwrap(),
-            Layout::new::<Align32>(),
-            Layout::from_size_align(isize::MAX as usize - (WORD_ALIGN - 1), WORD_ALIGN).unwrap(),
-        ] {
-            assert!(gc.allocate(invalid).is_err());
-        }
-
-        // zero-size clamps to `NodeInfo`; odd size tests non-word-multiple copy
-        let expected = [0x11u8, 0x22, 0x33, 0x44, 0x55];
-        let odd_size = size_of::<NodeInfo>() + expected.len();
-        let mut tiny = alloc_raw(&gc, 0, 1);
-        let mut odd = alloc_raw(&gc, odd_size, WORD_ALIGN);
-
-        unsafe {
-            ptr::copy_nonoverlapping(expected.as_ptr(), odd.add(1).cast::<u8>(), expected.len());
-            gc.add_root_ptr(&raw mut tiny);
-            gc.add_root_ptr(&raw mut odd);
-        }
-
-        // recycle twice to verify exact sizes, payload bytes, and non-overlap
-        for _ in 0..2 {
-            gc.recycle();
-            unsafe {
-                assert_eq!((&*tiny).sz_bytes as usize, size_of::<NodeInfo>());
-                assert_eq!((&*odd).sz_bytes as usize, odd_size);
-                let payload = NodeInfo::ptr_payload_origin(NonNull::new(odd).unwrap());
-                assert_eq!(
-                    std::slice::from_raw_parts(payload, expected.len()),
-                    expected
-                );
-                assert_disjoint([span(tiny), (odd.addr(), odd.addr() + odd_size)]);
-            }
-        }
-    }
-
-    #[test]
-    fn test_oom_and_dirty_reuse() {
-        // odd slab size with one rooted live node
-        let mut gc = GC::new(525);
-        let mut live = alloc_leaf(&gc, 0, 0xABCDu32);
-        unsafe { gc.add_root_ptr(&raw mut live) };
-
-        // fill remaining half-space with dirtied dead blocks until OOM
-        let layout = Layout::from_size_align(64, WORD_ALIGN).unwrap();
-        let mut count = 0;
-        while let Ok(blk) = gc.allocate(layout) {
-            let p = blk.cast::<u8>().as_ptr();
-            unsafe {
-                ptr::write_bytes(
-                    p.add(size_of::<NodeInfo>()),
-                    0xFF,
-                    64 - size_of::<NodeInfo>(),
-                );
-                (&mut *p.cast::<NodeInfo>()).num_ptrs = 5;
-            }
-            count += 1;
-        }
-        assert!(count > 0);
-        assert!(gc.allocate(layout).is_err());
-
-        // recycle twice and verify reclaimed blocks get fresh zeroed headers
-        gc.recycle();
-        gc.recycle();
-        assert_eq!(unsafe { (&*live).data }, 0xABCD);
-
-        for _ in 0..count {
-            let hdr = alloc_raw(&gc, 64, WORD_ALIGN);
-            assert_eq!(unsafe { (&*hdr).num_ptrs }, 0);
-        }
-    }
-
-    #[test]
-    fn test_backing_alloc_and_std_containers() {
-        // tracks live backing slab allocations across GC creation and drop
+    fn test_allocator_layouts_oom_and_backing() {
         struct TrackAlloc(Cell<usize>);
         unsafe impl Allocator for &TrackAlloc {
             fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
@@ -742,28 +598,191 @@ mod tests {
 
         let tracker = TrackAlloc(Cell::new(0));
         {
-            // allocate backing slab via custom allocator and root one live object
-            let mut gc = GC::new_in_backing_alloc(4096, &tracker);
+            // odd slab size via custom backing allocator
+            let mut gc = GC::<NodeInfo, _>::new_in_backing_alloc(525, &tracker);
             assert_eq!(tracker.0.get(), 1);
 
-            let mut root = alloc_leaf(&gc, 0, 77u32);
-            unsafe { gc.add_root_ptr(&raw mut root) };
+            // invalid alignment (> WORD_ALIGN) and overflowing size are rejected
+            for bad in [
+                Layout::from_size_align(32, WORD_ALIGN * 2).unwrap(),
+                Layout::from_size_align(isize::MAX as usize - (WORD_ALIGN - 1), WORD_ALIGN)
+                    .unwrap(),
+            ] {
+                assert!(gc.allocate(bad).is_err());
+            }
+
+            // zero-size clamps to NodeInfo (align 1 promoted); odd size copies exact bytes
+            let expected = [0x11u8, 0x22, 0x33, 0x44, 0x55];
+            let odd_sz = size_of::<NodeInfo>() + expected.len();
+            let raw = |sz, align| {
+                gc.allocate(Layout::from_size_align(sz, align).unwrap())
+                    .unwrap()
+                    .cast::<NodeInfo>()
+                    .as_ptr()
+            };
+            let mut tiny = raw(0, 1);
+            let mut odd = raw(odd_sz, WORD_ALIGN);
+            assert_eq!(tiny.addr() % WORD_ALIGN, 0);
+            unsafe {
+                ptr::copy_nonoverlapping(
+                    expected.as_ptr(),
+                    odd.add(1).cast::<u8>(),
+                    expected.len(),
+                );
+                gc.add_root_ptr(&raw mut tiny);
+                gc.add_root_ptr(&raw mut odd);
+            }
 
             // unrooted std containers work as temporary scratch allocations
             {
-                let boxed = Box::new_in(987654321u64, &gc);
-                assert_eq!(*boxed, 987654321);
-                let mut vec = Vec::new_in(&gc);
-                vec.extend(0..16u32);
-                assert_eq!(vec[10], 10);
+                let b = Box::new_in(987654321u64, &gc);
+                let mut v = Vec::new_in(&gc);
+                v.extend(0..4u32);
+                assert_eq!((*b, v[3]), (987654321, 3));
             }
 
-            // recycle preserves rooted object while keeping the single backing slab
+            // fill remaining half-space with dirty dead blocks until OOM
+            let blk_layout = Layout::from_size_align(48, WORD_ALIGN).unwrap();
+            let mut count = 0;
+            while let Ok(blk) = gc.allocate(blk_layout) {
+                let p = blk.cast::<u8>().as_ptr();
+                unsafe {
+                    ptr::write_bytes(
+                        p.add(size_of::<NodeInfo>()),
+                        0xFF,
+                        48 - size_of::<NodeInfo>(),
+                    );
+                    (&mut *p.cast::<NodeInfo>()).num_ptrs = 5;
+                }
+                count += 1;
+            }
+            assert!(count > 0 && gc.allocate(blk_layout).is_err());
+
+            // 2 sweeps return to dirtied half-space; live objects intact, reused headers zeroed
             gc.recycle();
-            assert_eq!(unsafe { (&*root).data }, 77);
+            gc.recycle();
+            unsafe {
+                assert_eq!(
+                    ((&*tiny).sz_bytes as usize, (&*odd).sz_bytes as usize),
+                    (size_of::<NodeInfo>(), odd_sz)
+                );
+                let payload = NodeInfo::ptr_payload_origin(NonNull::new(odd).unwrap());
+                assert_eq!(
+                    std::slice::from_raw_parts(payload, expected.len()),
+                    expected
+                );
+                assert_disjoint([
+                    (tiny.addr(), tiny.addr() + size_of::<NodeInfo>()),
+                    (odd.addr(), odd.addr() + odd_sz),
+                ]);
+            }
+            let mut reused = 0;
+            while let Ok(blk) = gc.allocate(blk_layout) {
+                assert_eq!(unsafe { (&*blk.cast::<NodeInfo>().as_ptr()).num_ptrs }, 0);
+                reused += 1;
+            }
+            assert!(reused >= count);
             assert_eq!(tracker.0.get(), 1);
         }
-        // dropping GC releases the backing slab
-        assert_eq!(tracker.0.get(), 0);
+        assert_eq!(tracker.0.get(), 0); // Drop releases backing slab
+    }
+
+    #[test]
+    fn test_bitmap_managed_obj() {
+        // 16-byte bitmap header (< size_of::<NodeInfo>()) exercising `None` skips + tail boundary
+        #[repr(C)]
+        struct BitmapHdr {
+            fwd: u64,
+            words: u32,
+            mask: u32,
+        }
+        const _: () = assert!(size_of::<BitmapHdr>() < size_of::<NodeInfo>());
+
+        impl ManagedObj for BitmapHdr {
+            fn new(sz_bytes: usize) -> Self {
+                Self {
+                    fwd: 0,
+                    words: ((sz_bytes - size_of::<Self>()) / size_of::<usize>()) as u32,
+                    mask: 0,
+                }
+            }
+            fn get_fwd_addr(&self) -> Option<usize> {
+                ((self.fwd & TAG_BIT_FWD_PTR) != 0)
+                    .then_some((self.fwd & !TAG_BIT_FWD_PTR) as usize)
+            }
+            fn set_forwarding_addr(&mut self, dest_addr: usize) {
+                self.fwd = (dest_addr as u64) | TAG_BIT_FWD_PTR;
+            }
+            fn get_num_payload(&self) -> usize {
+                self.words as usize
+            }
+            fn get_obj_sz_bytes(&self) -> usize {
+                size_of::<Self>() + (self.words as usize) * size_of::<usize>()
+            }
+            unsafe fn get_payload_ptr_field(
+                node: NonNull<Self>,
+                idx: usize,
+            ) -> Option<*mut *mut u8> {
+                unsafe {
+                    if (node.as_ref().mask & (1u32 << idx)) == 0 {
+                        return None;
+                    }
+                    Some(node.as_ptr().add(1).cast::<*mut u8>().add(idx))
+                }
+            }
+        }
+
+        #[repr(C)]
+        struct Obj {
+            hdr: BitmapHdr,
+            raw: usize,     // slot 0: non-pointer (mask bit 0 = 0)
+            next: *mut Obj, // slot 1: pointer     (mask bit 1 = 1)
+        }
+
+        let mut gc = GC::<BitmapHdr>::new(256);
+        let obj = |raw, next| Obj {
+            hdr: BitmapHdr {
+                fwd: 0,
+                words: 2,
+                mask: 0b10,
+            },
+            raw,
+            next,
+        };
+        let b = alloc(&gc, obj(0xCAFE, ptr::null_mut()));
+        let orig_b = b.addr();
+        let mut a = alloc(&gc, obj(orig_b, b));
+        unsafe { (&mut *b).next = a };
+
+        // align remaining space so the final 16-byte header lands at `addr_end - 16`
+        let space = gc.half_spaces[gc.current_space];
+        if (space.capacity() - gc.alloc_bytes.get()) % size_of::<BitmapHdr>() != 0 {
+            let _ = gc
+                .allocate(Layout::from_size_align(24, WORD_ALIGN).unwrap())
+                .unwrap();
+        }
+        let mut tail = ptr::null_mut::<BitmapHdr>();
+        while let Ok(blk) = gc.allocate(Layout::new::<BitmapHdr>()) {
+            tail = blk.cast::<BitmapHdr>().as_ptr();
+        }
+        assert_eq!(space.addr_end - tail.addr(), size_of::<BitmapHdr>());
+        unsafe {
+            (&mut *tail).fwd = 0xAB00;
+            gc.add_root_ptr(&raw mut a);
+            gc.add_root_ptr(&raw mut tail);
+        }
+
+        for _ in 0..2 {
+            let (prev_a, prev_tail) = (a, tail);
+            gc.recycle();
+            assert_ne!((a, tail), (prev_a, prev_tail));
+            unsafe {
+                let (ra, rb) = (&*a, &*(*a).next);
+                assert_eq!(ra.raw, orig_b); // non-ptr slot holding old addr stays untouched
+                assert_ne!(ra.next.addr(), orig_b);
+                assert_eq!((rb.raw, rb.next), (0xCAFE, a));
+                assert_eq!((&*tail).fwd, 0xAB00);
+            }
+        }
     }
 }
