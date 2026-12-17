@@ -71,26 +71,39 @@ pub(crate) struct InfoTable {
     cont_info_ptr: NonNull<ContinuationInfo>,
 
     // number of total words in the payload section of the closure
+    num_payload_words: u64,
     //
-    // ceil(`num_payload_words` / sizeof(word)) bitmap words immediately follow
+    // ceil(`num_payload_words` / sizeof(word)) bitmap words immediately follow `num_payload_words`
     // where each bit in the bitmap indicates:
     //   0 : not a pointer
     //   1 : is a pointer
     // which is used by the garbage collector
-    num_payload_words: u64,
 }
 
 impl InfoTable {
     pub fn num_bitmaps(&self) -> usize {
         (self.num_payload_words as usize).div_ceil(std::mem::size_of::<PtrBitMap>())
     }
-    pub fn bitmap_idx_is_ptr(&self, bitmaps: &[PtrBitMap], idx: usize) -> bool {
+    // pub fn bitmap_idx_is_ptr(&self, bitmaps: &[PtrBitMap], idx: usize) -> bool {
+    //     let bitmap_index = idx / std::mem::size_of::<PtrBitMap>();
+    //     bitmaps[bitmap_index].is_ptr(idx % std::mem::size_of::<PtrBitMap>())
+    // }
+    pub fn bitmap_idx_is_ptr(this: NonNull<InfoTable>, idx: usize) -> bool {
         let bitmap_index = idx / std::mem::size_of::<PtrBitMap>();
-        bitmaps[bitmap_index].is_ptr(idx % std::mem::size_of::<PtrBitMap>())
+        let addr_self = this.addr().get();
+        let addr_bitmaps_start = addr_self + std::mem::size_of::<InfoTable>();
+        let ptr_bitmap_start: NonNull<PtrBitMap> = this
+            .with_addr(std::num::NonZero::new(addr_bitmaps_start).unwrap())
+            .cast::<PtrBitMap>();
+        let ptr_target_bitmap = unsafe { ptr_bitmap_start.add(bitmap_index) };
+        unsafe { ptr_target_bitmap.as_ref() }.is_ptr(idx)
     }
     /// meant to be used by the runtime GC to copy closure
     pub fn payload_sz_bytes(&self) -> usize {
         self.num_payload_words as usize * std::mem::size_of::<usize>()
+    }
+    pub fn payload_count(&self) -> usize {
+        self.num_payload_words as _
     }
 }
 
@@ -246,18 +259,54 @@ impl Closure {
     pub fn get_info_addr(&self) -> NonNull<InfoTable> {
         self.info
     }
-    pub fn get_fwd_addr(&self) -> Option<usize> {
-        self.fwd_ptr
-    }
-    pub fn set_fwd_addr(&mut self, dest_addr: usize) {
-        self.fwd_ptr.replace(dest_addr);
-    }
     pub fn get_closure_header_sz_bytes(&self) -> usize {
         std::mem::size_of::<Closure>()
     }
     /// get the entire size of the current closure occupying the heap
     pub fn get_closure_sz_bytes(&self) -> usize {
         self.get_closure_header_sz_bytes() + unsafe { self.info.as_ref().payload_sz_bytes() }
+    }
+    pub fn get_payload_count(&self) -> usize {
+        unsafe { self.info.as_ref().payload_count() }
+    }
+    /// user needs to make sure idx is within number of total payloads as indicated in the info table
+    pub fn get_payload_field_addr(this: NonNull<Self>, idx: usize) -> *mut u8 {
+        let addr_payload_start =
+            this.addr().get() + unsafe { this.as_ref() }.get_closure_header_sz_bytes();
+
+        let ptr_payload_start = this
+            .with_addr(std::num::NonZero::new(addr_payload_start).unwrap())
+            .cast::<usize>();
+
+        unsafe { ptr_payload_start.add(idx).as_ptr().cast::<u8>() }
+    }
+}
+
+impl gc::ManagedObj for Closure {
+    fn new(_sz_bytes: usize) -> Self {
+        todo!();
+    }
+    fn get_fwd_addr(&self) -> Option<usize> {
+        self.fwd_ptr
+    }
+    fn set_forwarding_addr(&mut self, dest_addr: usize) {
+        self.fwd_ptr.replace(dest_addr);
+    }
+    fn get_num_payload(&self) -> usize {
+        self.get_payload_count()
+    }
+    /// returns the total number of bytes of the object (includes the payload)
+    fn get_obj_sz_bytes(&self) -> usize {
+        self.get_closure_sz_bytes()
+    }
+    unsafe fn get_payload_ptr_field(this: NonNull<Closure>, idx: usize) -> Option<*mut *mut u8> {
+        if !InfoTable::bitmap_idx_is_ptr(unsafe { this.as_ref().info }, idx) {
+            return None;
+        }
+        // do another cast since it's a pointer field
+        let ptr_field_addr: *mut *mut u8 =
+            Closure::get_payload_field_addr(this, idx).cast::<*mut u8>();
+        Some(ptr_field_addr)
     }
 }
 
