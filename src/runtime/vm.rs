@@ -13,7 +13,8 @@ pub(crate) fn run(code_region: &Vec<usize>, static_mem_region: &Vec<usize>) {
     stack.reserve((1usize << 26) / std::mem::size_of::<usize>());
 
     // 64 MiB
-    let mut heap = ManagedHeap(GC::new(1usize << 26));
+    // [todo] siwtch to use `Closure` from rt_constructs.rs; NodeInfo is just to compile for now
+    let mut heap = ManagedHeap(GC::<NodeInfo>::new(1usize << 26));
 
     let mut regs = Registers::new();
 

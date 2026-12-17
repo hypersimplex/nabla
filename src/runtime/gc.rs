@@ -22,6 +22,21 @@ use std::mem::{ManuallyDrop, align_of, size_of};
 use std::ops::Range;
 use std::ptr::{self, NonNull};
 
+/// objects that live on the heap need to be managed by the GC
+pub(crate) trait ManagedObj {
+    fn new(sz_bytes: usize) -> Self;
+    fn get_fwd_addr(&self) -> Option<usize>;
+    fn set_forwarding_addr(&mut self, dest_addr: usize);
+    fn get_num_payload(&self) -> usize;
+    /// returns the total number of bytes of the object (includes the payload)
+    fn get_obj_sz_bytes(&self) -> usize;
+    /// returns None if it is not a pointer
+    /// otherwise returns address of the `idx`-th pointer field
+    ///
+    /// this is intended to be used in conjunction with `get_num_payload` method
+    unsafe fn get_payload_ptr_field(node: NonNull<Self>, idx: usize) -> Option<*mut *mut u8>;
+}
+
 /// header at the start of every GC-traced object
 ///
 /// object layout: `[NodeInfo | pointer fields (num_ptrs words) | non-pointer data]`
@@ -42,10 +57,26 @@ pub struct NodeInfo {
 
 const TAG_BIT_FWD_PTR: u64 = 0b1;
 
-const WORD_ALIGN: usize = align_of::<NodeInfo>();
-const _: () = assert!(align_of::<NodeInfo>() == align_of::<*const ()>());
+const WORD_ALIGN: usize = align_of::<*const ()>();
+const _: () = assert!(align_of::<NodeInfo>() == WORD_ALIGN);
 
 impl NodeInfo {
+    // starting address of non-pointer data (right after NodeInfo and all `num_ptrs` pointer fields)
+    #[cfg_attr(not(test), expect(dead_code, reason = "WIP runtime payload helper"))]
+    unsafe fn ptr_payload_origin(node: NonNull<Self>) -> *mut u8 {
+        unsafe {
+            // get start of address right after NodeInfo and cast inner type to any
+            // thin (single word sized) pointer type (eg: use `*mut u8`)
+            let slots: *mut *mut u8 = node.as_ptr().add(1).cast::<*mut u8>();
+            // advance by `num_ptrs` pointers to get the address after all the
+            // pointer fields
+            let num_ptrs = node.as_ref().num_ptrs as usize;
+            slots.add(num_ptrs).cast::<u8>()
+        }
+    }
+}
+
+impl ManagedObj for NodeInfo {
     fn new(sz_bytes: usize) -> Self {
         Self {
             obj_header: 0,
@@ -64,29 +95,22 @@ impl NodeInfo {
     fn set_forwarding_addr(&mut self, dest_addr: usize) {
         self.obj_header = (dest_addr as u64) | TAG_BIT_FWD_PTR;
     }
+    fn get_num_payload(&self) -> usize {
+        self.num_ptrs as _
+    }
     // address of the `index`-th pointer field
-    unsafe fn ptr_field(node: NonNull<Self>, index: usize) -> *mut *mut u8 {
+    unsafe fn get_payload_ptr_field(node: NonNull<Self>, index: usize) -> Option<*mut *mut u8> {
         unsafe {
             // start right after NodeInfo with pointee type `T = *mut u8`
             let slots: *mut *mut u8 = node.as_ptr().add(1).cast::<*mut u8>();
 
             // pointer arithmetic on `*mut T` (T = *mut u8, size_of::<T>() = 1 word):
             // computes `slots + index * size_of::<T>()`
-            slots.add(index)
+            Some(slots.add(index))
         }
     }
-    // starting address of non-pointer data (right after NodeInfo and all `num_ptrs` pointer fields)
-    #[cfg_attr(not(test), expect(dead_code, reason = "WIP runtime payload helper"))]
-    unsafe fn ptr_payload_origin(node: NonNull<Self>) -> *mut u8 {
-        unsafe {
-            // get start of address right after NodeInfo and cast inner type to any
-            // thin (single word sized) pointer type (eg: use `*mut u8`)
-            let slots: *mut *mut u8 = node.as_ptr().add(1).cast::<*mut u8>();
-            // advance by `num_ptrs` pointers to get the address after all the
-            // pointer fields
-            let num_ptrs = node.as_ref().num_ptrs as usize;
-            slots.add(num_ptrs).cast::<u8>()
-        }
+    fn get_obj_sz_bytes(&self) -> usize {
+        self.sz_bytes as usize
     }
 }
 
@@ -102,8 +126,11 @@ impl HalfSpace {
     fn capacity(self) -> usize {
         self.addr_end - self.addr_start
     }
-    fn contains_header(self, addr: usize) -> bool {
-        addr >= self.addr_start && addr <= self.addr_end - size_of::<NodeInfo>()
+    fn contains_header(self, addr: usize, header_sz: usize) -> bool {
+        addr >= self.addr_start
+            && addr
+                .checked_add(header_sz)
+                .is_some_and(|end| end <= self.addr_end)
     }
     fn contains_allocated(self, addr: usize, used_bytes: usize) -> bool {
         addr >= self.addr_start && addr < self.addr_start + used_bytes
@@ -134,7 +161,10 @@ impl MemRaw {
 }
 
 /// GC internal structure
-pub struct GC<A: Allocator = Global> {
+pub struct GC<TyObj, A: Allocator = Global>
+where
+    TyObj: ManagedObj,
+{
     mem_raw: MemRaw,
 
     backing_alloc: ManuallyDrop<A>,
@@ -151,10 +181,10 @@ pub struct GC<A: Allocator = Global> {
     roots: Vec<NonNull<*mut u8>>,
 
     // todo: get rid of this external container
-    worklist: Vec<NonNull<NodeInfo>>,
+    worklist: Vec<NonNull<TyObj>>,
 }
 
-impl<A: Allocator> Drop for GC<A> {
+impl<TyObj: ManagedObj, A: Allocator> Drop for GC<TyObj, A> {
     fn drop(&mut self) {
         unsafe {
             // pieces the raw pointer and size info back into the original vec
@@ -171,17 +201,20 @@ impl<A: Allocator> Drop for GC<A> {
 
 // helper for using global allocator via concrete inherent impl
 // (eg: provide extra method(s) when concrete A=Global)
-impl GC<Global> {
+impl<TyObj: ManagedObj> GC<TyObj, Global> {
     pub fn new(num_bytes: usize) -> Self {
         Self::new_in_backing_alloc(num_bytes, Global)
     }
 }
 
-impl<A: Allocator> GC<A> {
+impl<TyObj: ManagedObj, A: Allocator> GC<TyObj, A> {
     /// allocate memory using the `backing_alloc`
     /// where num_bytes is approximately split into equal halves for
     /// 2-space copying
     pub fn new_in_backing_alloc(num_bytes: usize, backing_alloc: A) -> Self {
+        const {
+            assert!(align_of::<TyObj>() <= WORD_ALIGN);
+        }
         // get memory and decompose it into raw pointer for internal use
 
         let buf = Vec::<u8, A>::with_capacity_in(num_bytes, backing_alloc);
@@ -248,10 +281,12 @@ impl<A: Allocator> GC<A> {
 
         // process remaining pointers that may be added from `process`
         while let Some(node) = self.worklist.pop() {
-            let num_ptrs = unsafe { node.as_ref().num_ptrs };
-            for i in 0..num_ptrs as usize {
+            let num_payload = unsafe { node.as_ref().get_num_payload() };
+            for i in 0..num_payload as usize {
                 unsafe {
-                    self.process(NodeInfo::ptr_field(node, i));
+                    if let Some(ptr_field) = TyObj::get_payload_ptr_field(node, i) {
+                        self.process(ptr_field);
+                    }
                 }
             }
         }
@@ -278,8 +313,8 @@ impl<A: Allocator> GC<A> {
         let to_space = self.half_spaces[self.current_space];
         let used = self.alloc_bytes.get();
 
-        if from_space.contains_header(pointed_to_address) {
-            let header = unsafe { &*self.mem_raw.ptr_at::<NodeInfo>(pointed_to_address) };
+        if from_space.contains_header(pointed_to_address, size_of::<TyObj>()) {
+            let header = unsafe { &*self.mem_raw.ptr_at::<TyObj>(pointed_to_address) };
             if let Some(dst) = header.get_fwd_addr() {
                 // already forwarded
                 debug_assert_eq!(dst % WORD_ALIGN, 0);
@@ -302,10 +337,10 @@ impl<A: Allocator> GC<A> {
     // is `src_pointed_to_address` in the from-space
     unsafe fn copy_to_current_space(&mut self, src_pointed_to_address: usize) -> NonNull<u8> {
         let from_space = self.half_spaces[1 - self.current_space];
-        let node_header = self.mem_raw.ptr_at::<NodeInfo>(src_pointed_to_address);
+        let node_header = self.mem_raw.ptr_at::<TyObj>(src_pointed_to_address);
         let max_avail = from_space.addr_end - src_pointed_to_address;
-        let sz_bytes = unsafe { (*node_header).sz_bytes } as usize;
-        debug_assert!(sz_bytes >= size_of::<NodeInfo>() && sz_bytes <= max_avail);
+        let sz_bytes = unsafe { (*node_header).get_obj_sz_bytes() };
+        debug_assert!(sz_bytes >= size_of::<TyObj>() && sz_bytes <= max_avail);
 
         let dest = self
             .alloc_raw(sz_bytes)
@@ -316,11 +351,11 @@ impl<A: Allocator> GC<A> {
             ptr::copy_nonoverlapping(
                 self.mem_raw.ptr_at::<u8>(src_pointed_to_address),
                 dest.as_ptr(),
-                sz_bytes as usize,
+                sz_bytes,
             );
             (*node_header).set_forwarding_addr(dest_addr);
         }
-        self.worklist.push(dest.cast::<NodeInfo>());
+        self.worklist.push(dest.cast::<TyObj>());
         dest
     }
 
@@ -372,15 +407,18 @@ impl<A: Allocator> GC<A> {
 }
 
 // implement required methods for Allocator
-unsafe impl<A: Allocator> Allocator for GC<A> {
+unsafe impl<TyObj: ManagedObj, A: Allocator> Allocator for GC<TyObj, A> {
     fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        const {
+            assert!(align_of::<TyObj>() <= WORD_ALIGN);
+        }
         if layout.align() > WORD_ALIGN {
             return Err(AllocError);
         }
-        let num_bytes = layout.size().max(size_of::<NodeInfo>());
+        let num_bytes = layout.size().max(size_of::<TyObj>());
         let non_null = self.alloc_raw(num_bytes)?;
         unsafe {
-            non_null.cast::<NodeInfo>().write(NodeInfo::new(num_bytes));
+            non_null.cast::<TyObj>().write(TyObj::new(num_bytes));
         }
         Ok(NonNull::slice_from_raw_parts(non_null, num_bytes))
     }
@@ -418,7 +456,7 @@ where
 }
 
 // concrete impl.
-impl<A: Allocator> CopyingGarbageCollector for GC<A> {
+impl<TyObj: ManagedObj, A: Allocator> CopyingGarbageCollector for GC<TyObj, A> {
     unsafe fn add_root_ptr<T>(&mut self, pointer_field: *mut *mut T) {
         unsafe { self.add_root_ptr(pointer_field) }
     }
