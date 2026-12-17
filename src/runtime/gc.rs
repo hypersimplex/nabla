@@ -53,7 +53,7 @@ impl NodeInfo {
             num_ptrs: 0,
         }
     }
-    fn forwarding_addr(&self) -> Option<usize> {
+    fn get_fwd_addr(&self) -> Option<usize> {
         if (self.obj_header & TAG_BIT_FWD_PTR) != 0 {
             // unmask tag bit
             Some((self.obj_header & !TAG_BIT_FWD_PTR) as usize)
@@ -280,7 +280,7 @@ impl<A: Allocator> GC<A> {
 
         if from_space.contains_header(pointed_to_address) {
             let header = unsafe { &*self.mem_raw.ptr_at::<NodeInfo>(pointed_to_address) };
-            if let Some(dst) = header.forwarding_addr() {
+            if let Some(dst) = header.get_fwd_addr() {
                 // already forwarded
                 debug_assert_eq!(dst % WORD_ALIGN, 0);
                 debug_assert!(to_space.contains_allocated(dst, used));

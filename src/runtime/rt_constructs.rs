@@ -55,13 +55,20 @@ pub(crate) struct InfoTable {
     ty: TyClosure,
 
     // for Con and PAP, the code does a return to the underlying continuation
+    // pointer to static code region if no arguments are supplied
+    //
+    // for PAP, if there are additional arguments supplied, using eval/apply
+    // convention the caller takes care of the arity check (done in a helper function)
+    // that will call the underlying function (if exact arity), allocating a new PAP
+    // (if undersaturation), or pushing a new application frame (if excess args) before
+    // calling the underlying function with exact args
     entry_code: CodeRegionPtr,
 
     // applicable to Fun; PAP stores remaining arity and already-applied number of args in its payload on the heap
     arity: u64,
 
-    // tag discriminating variants of a data constructor for dispatching to an alternative
-    tag_constr: u64,
+    // pointer to continuation info
+    cont_info_ptr: NonNull<ContinuationInfo>,
 
     // number of total words in the payload section of the closure
     //
@@ -73,7 +80,47 @@ pub(crate) struct InfoTable {
     num_payload_words: u64,
 }
 
+impl InfoTable {
+    pub fn num_bitmaps(&self) -> usize {
+        (self.num_payload_words as usize).div_ceil(std::mem::size_of::<PtrBitMap>())
+    }
+    pub fn bitmap_idx_is_ptr(&self, bitmaps: &[PtrBitMap], idx: usize) -> bool {
+        let bitmap_index = idx / std::mem::size_of::<PtrBitMap>();
+        bitmaps[bitmap_index].is_ptr(idx % std::mem::size_of::<PtrBitMap>())
+    }
+    /// meant to be used by the runtime GC to copy closure
+    pub fn payload_sz_bytes(&self) -> usize {
+        self.num_payload_words as usize * std::mem::size_of::<usize>()
+    }
+}
+
 #[repr(C)]
+struct PtrBitMap {
+    bitmap: usize,
+}
+
+impl PtrBitMap {
+    pub fn is_ptr(&self, idx: usize) -> bool {
+        self.bitmap & (1usize << idx) != 0
+    }
+}
+
+/// static lifetime info for each type of closure
+#[repr(C)]
+struct ContinuationInfo {
+    count: usize,
+
+    // stores address to continuation code
+    cont_addr: Vec<usize>,
+}
+
+impl ContinuationInfo {
+    pub fn get_cont(&self, idx: usize) -> usize {
+        self.cont_addr[idx]
+    }
+}
+
+#[repr(u64)]
 enum TyClosure {
     Fun,         // function expecting arguments
     Unevaluated, // updatable closure / thunk
@@ -174,16 +221,44 @@ pub(crate) struct UpdateFrame {
 struct Closure {
     // pointer to its metadata / layout info located in a static memory region
     info: NonNull<InfoTable>,
-    //
-    // actual closure payload follows the info table pointer
-    // eg, for PAP:
-    //   func_closure_ptr
-    //   n_args_applied
-    //   n_args_remaining
-    //   args_applied[n_args_applied],
+
+    // used for GC
+    // todo: pack this fwd pointer into header instead
+    fwd_ptr: Option<usize>,
 
     // force alignment to word
     _align: [usize; 0],
+    //
+    // actual closure payload then follows
+    // for example, PAP:
+    //   [free_variable: n_free_vars],
+    //   func_closure_ptr
+    //   n_args_applied
+    //   n_args_remaining // arity of PAP
+    //   [arg_applied: n_args_applied],
+    //
+    // for Fun:
+    //   [free_variable: n_free_vars],
+    //   [arg_applied: n_args_applied],
+}
+
+impl Closure {
+    pub fn get_info_addr(&self) -> NonNull<InfoTable> {
+        self.info
+    }
+    pub fn get_fwd_addr(&self) -> Option<usize> {
+        self.fwd_ptr
+    }
+    pub fn set_fwd_addr(&mut self, dest_addr: usize) {
+        self.fwd_ptr.replace(dest_addr);
+    }
+    pub fn get_closure_header_sz_bytes(&self) -> usize {
+        std::mem::size_of::<Closure>()
+    }
+    /// get the entire size of the current closure occupying the heap
+    pub fn get_closure_sz_bytes(&self) -> usize {
+        self.get_closure_header_sz_bytes() + unsafe { self.info.as_ref().payload_sz_bytes() }
+    }
 }
 
 /// VM opcodes
