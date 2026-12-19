@@ -10,6 +10,15 @@
 //! - co-design and modify GC interface
 //! - byte code design
 //! - interpreter
+//!
+//! calling convention:
+//! - desirable to have register-based calling convention, but
+//!   we can start with stack based convention as MVP since
+//!   register based convention needs a little bit more work
+//! - we will use a convention for return where the value is
+//!   returned via a dedicated register
+//! - we will use apply/eval convention: call site takes care
+//!   of arity checking when calling function/closure
 #![expect(dead_code, reason = "WIP STG runtime constructs")]
 
 use std::alloc::Allocator;
@@ -48,8 +57,9 @@ where
 /// long-lived / static memory region
 pub(crate) struct MemStatic(pub Vec<u8>);
 
-/// [todo] meta data for each distinct closure, or distinct data constructor;
-/// this describes layout for the closure
+/// Meta data for each distinct closure type (including data constructor)
+/// describing layout for the closure. This is meant to be kept in a static
+/// lifetime memory region.
 #[repr(C)]
 pub(crate) struct InfoTable {
     ty: TyClosure,
@@ -64,13 +74,12 @@ pub(crate) struct InfoTable {
     // calling the underlying function with exact args
     entry_code: CodeRegionPtr,
 
-    // applicable to Fun; PAP stores remaining arity and already-applied number of args in its payload on the heap
+    // This is applicable to Fun.
+    // This is not applicable for PAP, instead PAP stores remaining arity and
+    // already-applied number of args in its payload on the heap.
     arity: u64,
 
-    // pointer to continuation info
-    cont_info_ptr: NonNull<ContinuationInfo>,
-
-    // number of total words in the payload section of the closure
+    // number of total words in the payload region of the closure
     num_payload_words: u64,
     //
     // ceil(`num_payload_words` / sizeof(word)) bitmap words immediately follow `num_payload_words`
@@ -84,10 +93,6 @@ impl InfoTable {
     pub fn num_bitmaps(&self) -> usize {
         (self.num_payload_words as usize).div_ceil(std::mem::size_of::<PtrBitMap>())
     }
-    // pub fn bitmap_idx_is_ptr(&self, bitmaps: &[PtrBitMap], idx: usize) -> bool {
-    //     let bitmap_index = idx / std::mem::size_of::<PtrBitMap>();
-    //     bitmaps[bitmap_index].is_ptr(idx % std::mem::size_of::<PtrBitMap>())
-    // }
     pub fn bitmap_idx_is_ptr(this: NonNull<InfoTable>, idx: usize) -> bool {
         let bitmap_index = idx / std::mem::size_of::<PtrBitMap>();
         let addr_self = this.addr().get();
@@ -102,11 +107,16 @@ impl InfoTable {
     pub fn payload_sz_bytes(&self) -> usize {
         self.num_payload_words as usize * std::mem::size_of::<usize>()
     }
+    /// payload count in the number of words
     pub fn payload_count(&self) -> usize {
         self.num_payload_words as _
     }
 }
 
+/// Each bit in the word encodes if its associated payload word is a pointer
+/// or not. Bit value at i-th bit:
+///   1: i-th payload word is a pointer
+///   0: i-th payload word is not a pointer
 #[repr(C)]
 struct PtrBitMap {
     bitmap: usize,
@@ -114,22 +124,31 @@ struct PtrBitMap {
 
 impl PtrBitMap {
     pub fn is_ptr(&self, idx: usize) -> bool {
+        debug_assert!(idx < usize::BITS as _);
         self.bitmap & (1usize << idx) != 0
     }
 }
 
-/// static lifetime info for each type of closure
+/// This stores layout info of live variables (used by continuation) in the
+/// Continuation Frame.
+/// This also stores the addresses to code entry points of continuations.
 #[repr(C)]
 struct ContinuationInfo {
-    count: usize,
+    // number of its local environment variables pushed onto the stack;
+    num_local_env_vars_stack: u64,
 
-    // stores address to continuation code
-    cont_addr: Vec<usize>,
+    // [todo]: add bitmaps describing the live variables that are used
+    // by continuations
+    //
+    count_continuation_code_addrs: u64,
 }
 
 impl ContinuationInfo {
-    pub fn get_cont(&self, idx: usize) -> usize {
-        self.cont_addr[idx]
+    pub fn get_cont(this: NonNull<Self>, idx: usize) -> NonNull<usize> {
+        // note: need to make sure all addresses are word aligned
+        let addr_cont_entry_code = unsafe { this.add(1).cast::<NonNull<usize>>() };
+        let addr_to_entry_code = unsafe { *addr_cont_entry_code.add(idx).as_ref() };
+        addr_to_entry_code
     }
 }
 
@@ -142,7 +161,7 @@ enum TyClosure {
     Blackhole,   // indicates an updatable closure is currently being evaluated
 }
 
-// reference to the memory region storing byte code of the closure
+/// reference to the memory region storing byte code of the closure
 #[repr(C)]
 pub(crate) struct CodeRegionPtr(pub NonNull<u8>);
 
@@ -154,26 +173,35 @@ pub(crate) enum StackFrame {
     EndFrame, // enqueued as the first item on the stack
 }
 
+/// the application frame needs to keep track of excess arguments
+///
 /// triggered by:
-/// - function application
+/// - prior to function application, when there are excess arguments provided to the function;
+///   this is done at callsite by the caller via a helper function for the arity checking
 ///
 /// actions:
 /// - push application frame containing:
-///   - arguments added to the stack (and/or registers)
+///   - excess arguments
 ///
 /// consumed by:
-/// - if arity check finds exact number of arguments as what the closure expects:
-///   - move arguments to be applied with function entry code, and pop the
-///     the application frame off the stack
-/// - if arity check finds undersaturation of arguments to the closure:
-///   - create a partial application (PAP) closure on the heap;
-///   - move all existing arguments of the application frame into the PAP's
-///     payload area; pop the application frame off the stack; finally
-///     return the PAP closure (in a designated register by return convention)
-/// - if arity check finds oversaturation of arguments to the closure:
-///   - adjust the application frame to encode only remaining arguments; prepare
-///     the used arguments for function application depending on calling
-///     convention and jump to the entry code of the function
+/// - an eventual Return where the returned objection is a function / PAP finds
+///   the application frame; we then perform the usual arity checking logic
+///   which can possibly recursively trigger another application frame
+///
+/// notes:
+///   general logic of arity checking:
+///   - if arity check finds exact number of arguments as what the closure expects:
+///     - move arguments to be applied with function entry code, and pop the
+///       the application frame off the stack
+///   - if arity check finds undersaturation of arguments to the closure:
+///     - create a partial application (PAP) closure on the heap;
+///     - move all existing arguments of the application frame into the PAP's
+///       payload area; pop the application frame off the stack; finally
+///       return the PAP closure (in a designated register by return convention)
+///   - if arity check finds oversaturation of arguments to the closure:
+///     - adjust the application frame to encode only remaining arguments; prepare
+///       the used arguments for function application depending on calling
+///       convention and jump to the entry code of the function
 #[repr(C)]
 pub(crate) struct ApplicationFrame {
     // number of its assoicated arguments pushed onto the stack;
@@ -185,6 +213,18 @@ pub(crate) struct ApplicationFrame {
     _align: [usize; 0],
 }
 
+/// This needs to store information of addresses to continuation code
+/// corresponding to alternatives of a case expression;
+/// This also needs to store information of captured local variables that are
+/// used by continuations (including encoding which one are pointers).
+///
+/// We can encode the layout information of code entry points and live variables
+/// using an indirection to a continuation info table which can be
+/// stored in static lifetime memory region.
+///
+/// Dynamic runtime values of the live variables and a pointer to the
+/// continuation table info are stored in the Continuation Frame.
+///
 /// triggered by:
 /// - start of evaluation of case expression
 ///
@@ -192,24 +232,22 @@ pub(crate) struct ApplicationFrame {
 /// - push continuation frame containing:
 ///   - local env variables used by the continuation (determined at compile time)
 ///     added to the stack
-///   - return address / vector corresponding to alternatives
+///   - address / pointer to continuation info table
 ///
 /// consumed by:
 /// - an eventual return to the continuation when the frame is popped
 #[repr(C)]
 pub(crate) struct ContinuationFrame {
-    // number of its local environment variables pushed onto the stack;
-    num_local_env_vars_stack: u64,
-
-    // size of the return vector;
-    sz_return_vector: u64,
+    // pointer to continuation info
+    cont_info_ptr: NonNull<ContinuationInfo>,
     //
-    // [env var] + return_vector follows
-
-    // force alignment to word
-    _align: [usize; 0],
+    // this is followed by:
+    // - captured / live variables
+    // - an array of addresses to continuation code
 }
 
+/// this needs to store the address (on the heap) of the thunk/updateable closure
+///
 /// triggered by:
 /// - thunk / updatable closure is entered for the first time where entry code
 ///   of the thunk does the push of the update frame onto the stack
@@ -229,7 +267,7 @@ pub(crate) struct UpdateFrame {
     _align: [usize; 0],
 }
 
-// data on the heap associated with a closure
+/// this is kept in the heap
 #[repr(C)]
 struct Closure {
     // pointer to its metadata / layout info located in a static memory region
@@ -243,6 +281,7 @@ struct Closure {
     _align: [usize; 0],
     //
     // actual closure payload then follows
+    //
     // for example, PAP:
     //   [free_variable: n_free_vars],
     //   func_closure_ptr
