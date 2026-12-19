@@ -10,6 +10,15 @@
 //! - co-design and modify GC interface
 //! - byte code design
 //! - interpreter
+//!
+//! calling convention:
+//! - desirable to have register-based calling convention, but
+//!   we can start with stack based convention as MVP since
+//!   register based convention needs a little bit more work
+//! - we will use a convention for return where the value is
+//!   returned via a dedicated register
+//! - we will use apply/eval convention: call site takes care
+//!   of arity checking when calling function/closure
 #![expect(dead_code, reason = "WIP STG runtime constructs")]
 
 use std::alloc::Allocator;
@@ -48,8 +57,9 @@ where
 /// long-lived / static memory region
 pub(crate) struct MemStatic(pub Vec<u8>);
 
-/// [todo] meta data for each distinct closure, or distinct data constructor;
-/// this describes layout for the closure
+/// Meta data for each distinct closure type (including data constructor)
+/// describing layout for the closure. This is meant to be kept in a static
+/// lifetime memory region.
 #[repr(C)]
 pub(crate) struct InfoTable {
     ty: TyClosure,
@@ -64,13 +74,12 @@ pub(crate) struct InfoTable {
     // calling the underlying function with exact args
     entry_code: CodeRegionPtr,
 
-    // applicable to Fun; PAP stores remaining arity and already-applied number of args in its payload on the heap
+    // This is applicable to Fun.
+    // This is not applicable for PAP, instead PAP stores remaining arity and
+    // already-applied number of args in its payload on the heap.
     arity: u64,
 
-    // pointer to continuation info
-    cont_info_ptr: NonNull<ContinuationInfo>,
-
-    // number of total words in the payload section of the closure
+    // number of total words in the payload region of the closure
     num_payload_words: u64,
     //
     // ceil(`num_payload_words` / sizeof(word)) bitmap words immediately follow `num_payload_words`
@@ -84,10 +93,6 @@ impl InfoTable {
     pub fn num_bitmaps(&self) -> usize {
         (self.num_payload_words as usize).div_ceil(std::mem::size_of::<PtrBitMap>())
     }
-    // pub fn bitmap_idx_is_ptr(&self, bitmaps: &[PtrBitMap], idx: usize) -> bool {
-    //     let bitmap_index = idx / std::mem::size_of::<PtrBitMap>();
-    //     bitmaps[bitmap_index].is_ptr(idx % std::mem::size_of::<PtrBitMap>())
-    // }
     pub fn bitmap_idx_is_ptr(this: NonNull<InfoTable>, idx: usize) -> bool {
         let bitmap_index = idx / std::mem::size_of::<PtrBitMap>();
         let addr_self = this.addr().get();
@@ -102,34 +107,110 @@ impl InfoTable {
     pub fn payload_sz_bytes(&self) -> usize {
         self.num_payload_words as usize * std::mem::size_of::<usize>()
     }
+    /// payload count in the number of words
     pub fn payload_count(&self) -> usize {
         self.num_payload_words as _
     }
 }
 
-#[repr(C)]
+/// Each bit in the word encodes if its associated payload word is a pointer
+/// or not. Bit value at i-th bit:
+///   1: i-th payload word is a pointer
+///   0: i-th payload word is not a pointer
+#[repr(transparent)]
 struct PtrBitMap {
     bitmap: usize,
 }
 
 impl PtrBitMap {
+    pub const BITS: usize = usize::BITS as usize;
+
     pub fn is_ptr(&self, idx: usize) -> bool {
+        debug_assert!(idx < Self::BITS);
         self.bitmap & (1usize << idx) != 0
     }
 }
 
-/// static lifetime info for each type of closure
-#[repr(C)]
-struct ContinuationInfo {
-    count: usize,
+/// This stores layout info of live variables (used by continuation) in the
+/// Continuation Frame, and the addresses to code entry points of continuations.
+///
+/// layout:
+///   [0]                                : num_local_env_vars_stack: usize
+///   [1]                                : num_cont_code_addrs: usize
+///   [2 .. 2 + num_bitmaps]             : PtrBitMap[num_bitmaps]
+///   [2 + num_bitmaps .. total_words]   : continuation_code_addrs[num_cont_code_addrs]
+///
+///   where `num_bitmaps = ceil(num_local_env_vars_stack / (sizeof(PtrBitMap) * 8))`.
+///
+pub(crate) struct ContinuationInfo<'a> {
+    // number of its local environment variables pushed onto the stack;
+    num_local_env_vars_stack: usize,
 
-    // stores address to continuation code
-    cont_addr: Vec<usize>,
+    // number of addresses to continuation code
+    num_cont_code_addrs: usize,
+
+    // ceil(`num_local_env_vars_stack` / `PtrBitMap::BITS`) bitmaps
+    ptr_bitmaps: &'a [PtrBitMap],
+
+    // `num_cont_code_addrs` addresses to continuation code
+    cont_code_addrs: &'a [usize],
 }
 
-impl ContinuationInfo {
-    pub fn get_cont(&self, idx: usize) -> usize {
-        self.cont_addr[idx]
+impl<'a> ContinuationInfo<'a> {
+    pub fn from_mem(buf: &'a [usize]) -> Self {
+        assert!(buf.len() >= 2);
+        let num_local_env_vars_stack = buf[0];
+        let num_cont_code_addrs = buf[1];
+        let num_bitmaps = num_local_env_vars_stack.div_ceil(PtrBitMap::BITS);
+        let len_payload = num_bitmaps + num_cont_code_addrs;
+        let total_words = 2 + len_payload;
+        assert!(total_words <= buf.len());
+
+        let bitmaps_end = 2 + num_bitmaps;
+        let bitmaps_raw = &buf[2..bitmaps_end];
+        // notes
+        // - `PtrBitMap` is `#[repr(transparent)]` over `usize`, so:
+        //   `&'a [usize]` has identical layout and alignment as `&'a [PtrBitMap]`
+        let ptr_bitmaps = unsafe {
+            std::slice::from_raw_parts(bitmaps_raw.as_ptr().cast::<PtrBitMap>(), num_bitmaps)
+        };
+        let cont_code_addrs = &buf[bitmaps_end..total_words];
+
+        Self {
+            num_local_env_vars_stack,
+            num_cont_code_addrs,
+            ptr_bitmaps,
+            cont_code_addrs,
+        }
+    }
+    pub unsafe fn from_raw_ptr(ptr: NonNull<usize>) -> Self {
+        let base = ptr.as_ptr();
+        let num_local_env_vars_stack = unsafe { *base };
+        let num_cont_code_addrs = unsafe { *base.add(1) };
+        let num_bitmaps = num_local_env_vars_stack.div_ceil(PtrBitMap::BITS);
+        let len_payload = num_bitmaps + num_cont_code_addrs;
+        let total_words = 2 + len_payload;
+        let buf = unsafe { std::slice::from_raw_parts(base, total_words) };
+        Self::from_mem(buf)
+    }
+    pub fn get_num_local_env_vars(&self) -> usize {
+        self.num_local_env_vars_stack
+    }
+    pub fn bitmap_idx_is_ptr(&self, idx: usize) -> bool {
+        debug_assert!(idx < self.num_local_env_vars_stack);
+        let word_idx = idx / PtrBitMap::BITS;
+        let bit_idx = idx % PtrBitMap::BITS;
+        self.ptr_bitmaps[word_idx].is_ptr(bit_idx)
+    }
+    pub fn num_bitmaps(&self) -> usize {
+        self.ptr_bitmaps.len()
+    }
+    pub fn get_num_cont(&self) -> usize {
+        self.num_cont_code_addrs
+    }
+    pub fn get_cont_at(&self, idx: usize) -> NonNull<usize> {
+        debug_assert!(idx < self.num_cont_code_addrs);
+        unsafe { NonNull::new_unchecked(self.cont_code_addrs[idx] as *mut usize) }
     }
 }
 
@@ -142,7 +223,7 @@ enum TyClosure {
     Blackhole,   // indicates an updatable closure is currently being evaluated
 }
 
-// reference to the memory region storing byte code of the closure
+/// reference to the memory region storing byte code of the closure
 #[repr(C)]
 pub(crate) struct CodeRegionPtr(pub NonNull<u8>);
 
@@ -154,26 +235,35 @@ pub(crate) enum StackFrame {
     EndFrame, // enqueued as the first item on the stack
 }
 
+/// the application frame needs to keep track of excess arguments
+///
 /// triggered by:
-/// - function application
+/// - prior to function application, when there are excess arguments provided to the function;
+///   this is done at callsite by the caller via a helper function for the arity checking
 ///
 /// actions:
 /// - push application frame containing:
-///   - arguments added to the stack (and/or registers)
+///   - excess arguments
 ///
 /// consumed by:
-/// - if arity check finds exact number of arguments as what the closure expects:
-///   - move arguments to be applied with function entry code, and pop the
-///     the application frame off the stack
-/// - if arity check finds undersaturation of arguments to the closure:
-///   - create a partial application (PAP) closure on the heap;
-///   - move all existing arguments of the application frame into the PAP's
-///     payload area; pop the application frame off the stack; finally
-///     return the PAP closure (in a designated register by return convention)
-/// - if arity check finds oversaturation of arguments to the closure:
-///   - adjust the application frame to encode only remaining arguments; prepare
-///     the used arguments for function application depending on calling
-///     convention and jump to the entry code of the function
+/// - an eventual Return where the returned objection is a function / PAP finds
+///   the application frame; we then perform the usual arity checking logic
+///   which can possibly recursively trigger another application frame
+///
+/// notes:
+///   general logic of arity checking:
+///   - if arity check finds exact number of arguments as what the closure expects:
+///     - move arguments to be applied with function entry code, and pop the
+///       the application frame off the stack
+///   - if arity check finds undersaturation of arguments to the closure:
+///     - create a partial application (PAP) closure on the heap;
+///     - move all existing arguments of the application frame into the PAP's
+///       payload area; pop the application frame off the stack; finally
+///       return the PAP closure (in a designated register by return convention)
+///   - if arity check finds oversaturation of arguments to the closure:
+///     - adjust the application frame to encode only remaining arguments; prepare
+///       the used arguments for function application depending on calling
+///       convention and jump to the entry code of the function
 #[repr(C)]
 pub(crate) struct ApplicationFrame {
     // number of its assoicated arguments pushed onto the stack;
@@ -185,6 +275,18 @@ pub(crate) struct ApplicationFrame {
     _align: [usize; 0],
 }
 
+/// This needs to store information of addresses to continuation code
+/// corresponding to alternatives of a case expression;
+/// This also needs to store information of captured local variables that are
+/// used by continuations (including encoding which one are pointers).
+///
+/// We can encode the layout information of code entry points and live variables
+/// using an indirection to a continuation info table which can be
+/// stored in static lifetime memory region.
+///
+/// Dynamic runtime values of the live variables and a pointer to the
+/// continuation table info are stored in the Continuation Frame.
+///
 /// triggered by:
 /// - start of evaluation of case expression
 ///
@@ -192,24 +294,50 @@ pub(crate) struct ApplicationFrame {
 /// - push continuation frame containing:
 ///   - local env variables used by the continuation (determined at compile time)
 ///     added to the stack
-///   - return address / vector corresponding to alternatives
+///   - address / pointer to continuation info table
 ///
 /// consumed by:
 /// - an eventual return to the continuation when the frame is popped
-#[repr(C)]
-pub(crate) struct ContinuationFrame {
-    // number of its local environment variables pushed onto the stack;
-    num_local_env_vars_stack: u64,
+///
+/// layout on the stack:
+///   [0]               : pointer to contiguous `ContinuationInfo` layout in info memory
+///   [1 .. 1 + n_vars] : captured live variables used by continuations
+pub(crate) struct ContinuationFrame<'stack, 'info> {
+    // zero-copy view of continuation info living in another memory region
+    cont_info: ContinuationInfo<'info>,
 
-    // size of the return vector;
-    sz_return_vector: u64,
-    //
-    // [env var] + return_vector follows
-
-    // force alignment to word
-    _align: [usize; 0],
+    // variables used by continuations (stored on the stack)
+    live_vars: &'stack [usize],
 }
 
+impl<'stack, 'info> ContinuationFrame<'stack, 'info> {
+    /// # Safety
+    /// - `mem[0]` must be a non-null, `usize`-aligned pointer to a valid, complete
+    ///   contiguous `ContinuationInfo` layout that remains live and unmodified
+    ///   for lifetime `'info`.
+    pub unsafe fn from_mem(mem: &'stack [usize]) -> Self {
+        assert!(!mem.is_empty());
+        let cont_info_ptr = NonNull::new(mem[0] as *mut usize).unwrap();
+        let cont_info = unsafe { ContinuationInfo::from_raw_ptr(cont_info_ptr) };
+        let num_vars = cont_info.get_num_local_env_vars();
+        let rest = &mem[1..];
+        assert!(rest.len() >= num_vars);
+        let live_vars = &rest[..num_vars];
+        Self {
+            cont_info,
+            live_vars,
+        }
+    }
+    pub fn cont_info(&self) -> &ContinuationInfo<'info> {
+        &self.cont_info
+    }
+    pub fn live_vars(&self) -> &'stack [usize] {
+        self.live_vars
+    }
+}
+
+/// this needs to store the address (on the heap) of the thunk/updateable closure
+///
 /// triggered by:
 /// - thunk / updatable closure is entered for the first time where entry code
 ///   of the thunk does the push of the update frame onto the stack
@@ -229,7 +357,7 @@ pub(crate) struct UpdateFrame {
     _align: [usize; 0],
 }
 
-// data on the heap associated with a closure
+/// this is kept in the heap
 #[repr(C)]
 struct Closure {
     // pointer to its metadata / layout info located in a static memory region
@@ -243,6 +371,7 @@ struct Closure {
     _align: [usize; 0],
     //
     // actual closure payload then follows
+    //
     // for example, PAP:
     //   [free_variable: n_free_vars],
     //   func_closure_ptr
