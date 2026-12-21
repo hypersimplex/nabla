@@ -600,9 +600,58 @@ impl<'info> UpdateInfo<'info> {
     }
 }
 
-pub(crate) struct EndFrame {
-    // // todo
-    // end_info: EndInfo<'info>,
+/// sentinel frame pushed as the first item on the stack to mark stack termination
+///
+/// layout on the stack:
+///   [0] : pointer to contiguous `EndInfo` layout in `'info` memory region
+pub(crate) struct EndFrame<'info> {
+    // zero-copy view of end frame info living in `'info` memory region
+    end_info: EndInfo<'info>,
+}
+
+impl<'info> EndFrame<'info> {
+    pub unsafe fn from_mem(mem: &[usize]) -> Self {
+        assert!(mem.len() >= FRAME_INFO_HEADER_WORDS);
+        let end_info_ptr = NonNull::new(mem[0] as *mut usize).unwrap();
+        let end_info = unsafe { EndInfo::from_raw_ptr(end_info_ptr) };
+        Self { end_info }
+    }
+    pub fn end_info(&self) -> &EndInfo<'info> {
+        &self.end_info
+    }
+    pub fn size_words(&self) -> usize {
+        FRAME_INFO_HEADER_WORDS
+    }
+}
+
+/// layout:
+///   [0..2] : common frame info: [usize; 2]
+pub(crate) struct EndInfo<'info> {
+    common_info: CommonFrameInfo<'info>,
+}
+
+impl<'info> EndInfo<'info> {
+    pub fn from_mem(buf: &'info [usize]) -> Self {
+        let total_words = CommonFrameInfo::size_words();
+        assert!(total_words <= buf.len());
+        let common_info = CommonFrameInfo::from_mem(&buf[..]);
+        assert!(matches!(common_info.frame_type, StackFrameType::End));
+        Self { common_info }
+    }
+    pub unsafe fn from_raw_ptr(ptr: NonNull<usize>) -> Self {
+        let total_words = CommonFrameInfo::size_words();
+        let buf = unsafe { std::slice::from_raw_parts(ptr.as_ptr(), total_words) };
+        Self::from_mem(buf)
+    }
+    pub fn common_info(&self) -> &CommonFrameInfo<'info> {
+        &self.common_info
+    }
+    pub fn num_bitmaps(&self) -> usize {
+        0
+    }
+    pub fn size_words(&self) -> usize {
+        CommonFrameInfo::size_words()
+    }
 }
 
 /// this is kept in the heap
