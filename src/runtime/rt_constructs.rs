@@ -28,7 +28,8 @@ use crate::runtime::gc;
 
 /// unified stack for STG
 /// for now reserve max size of stack up front
-pub(crate) struct Stack(pub Vec<StackFrame>);
+const SZ_WORDS_STACK: usize = 1usize << 23; // 64 MiB, 64-bit size word
+pub(crate) struct Stack(pub [usize; SZ_WORDS_STACK]);
 
 /// [todo]
 /// used for return convention of STG, where
@@ -131,23 +132,49 @@ impl PtrBitMap {
     }
 }
 
+/// structure shared by all frame types
+pub(crate) struct CommonFrameInfo<'a> {
+    frame_type: &'a StackFrameType,
+
+    // [reserved/ todo] meant to contain machine instructions instead of the VM
+    // doing the interpretation (which avoid a need for this)
+    //
+    // set this to a dummy non-null address for now
+    entry_code_addr: &'a NonNull<usize>,
+}
+
+impl<'a> CommonFrameInfo<'a> {
+    pub fn from_mem(buf: &'a [usize]) -> Self {
+        assert!(buf.len() >= 2);
+        let frame_type = unsafe { std::mem::transmute(&buf[0]) };
+        let entry_code_addr = unsafe { &*(&buf[1] as *const usize).cast::<NonNull<usize>>() };
+        CommonFrameInfo {
+            frame_type,
+            entry_code_addr,
+        }
+    }
+}
+
 /// This stores layout info of live variables (used by continuation) in the
 /// Continuation Frame, and the addresses to code entry points of continuations.
 ///
 /// layout:
-///   [0]                                : num_local_env_vars_stack: usize
-///   [1]                                : num_cont_code_addrs: usize
-///   [2 .. 2 + num_bitmaps]             : PtrBitMap[num_bitmaps]
-///   [2 + num_bitmaps .. total_words]   : continuation_code_addrs[num_cont_code_addrs]
+///   [0..2]                             : common frame info: [usize; 2]
+///   [2]                                : num_local_env_vars_stack: usize
+///   [3]                                : num_cont_code_addrs: usize
+///   [4 .. 4 + num_bitmaps]             : PtrBitMap[num_bitmaps]
+///   [4 + num_bitmaps .. total_words]   : continuation_code_addrs[num_cont_code_addrs]
 ///
 ///   where `num_bitmaps = ceil(num_local_env_vars_stack / (sizeof(PtrBitMap) * 8))`.
 ///
 pub(crate) struct ContinuationInfo<'a> {
+    common_info: CommonFrameInfo<'a>,
+
     // number of its local environment variables pushed onto the stack;
-    num_local_env_vars_stack: usize,
+    num_local_env_vars_stack: &'a usize,
 
     // number of addresses to continuation code
-    num_cont_code_addrs: usize,
+    num_cont_code_addrs: &'a usize,
 
     // ceil(`num_local_env_vars_stack` / `PtrBitMap::BITS`) bitmaps
     ptr_bitmaps: &'a [PtrBitMap],
@@ -158,16 +185,21 @@ pub(crate) struct ContinuationInfo<'a> {
 
 impl<'a> ContinuationInfo<'a> {
     pub fn from_mem(buf: &'a [usize]) -> Self {
-        assert!(buf.len() >= 2);
-        let num_local_env_vars_stack = buf[0];
-        let num_cont_code_addrs = buf[1];
+        assert!(buf.len() >= 4);
+        let common_info = CommonFrameInfo::from_mem(&buf[..]);
+        assert!(matches!(
+            common_info.frame_type,
+            StackFrameType::Continuation
+        ));
+        let num_local_env_vars_stack = &buf[2];
+        let num_cont_code_addrs = &buf[3];
         let num_bitmaps = num_local_env_vars_stack.div_ceil(PtrBitMap::BITS);
         let len_payload = num_bitmaps + num_cont_code_addrs;
-        let total_words = 2 + len_payload;
+        let total_words = 4 + len_payload;
         assert!(total_words <= buf.len());
 
-        let bitmaps_end = 2 + num_bitmaps;
-        let bitmaps_raw = &buf[2..bitmaps_end];
+        let bitmaps_end = 4 + num_bitmaps;
+        let bitmaps_raw = &buf[4..bitmaps_end];
         // notes
         // - `PtrBitMap` is `#[repr(transparent)]` over `usize`, so:
         //   `&'a [usize]` has identical layout and alignment as `&'a [PtrBitMap]`
@@ -177,6 +209,7 @@ impl<'a> ContinuationInfo<'a> {
         let cont_code_addrs = &buf[bitmaps_end..total_words];
 
         Self {
+            common_info,
             num_local_env_vars_stack,
             num_cont_code_addrs,
             ptr_bitmaps,
@@ -184,20 +217,19 @@ impl<'a> ContinuationInfo<'a> {
         }
     }
     pub unsafe fn from_raw_ptr(ptr: NonNull<usize>) -> Self {
-        let base = ptr.as_ptr();
-        let num_local_env_vars_stack = unsafe { *base };
-        let num_cont_code_addrs = unsafe { *base.add(1) };
+        let num_local_env_vars_stack = unsafe { &*ptr.add(2).as_ptr() };
+        let num_cont_code_addrs = unsafe { &*ptr.add(3).as_ptr() };
         let num_bitmaps = num_local_env_vars_stack.div_ceil(PtrBitMap::BITS);
         let len_payload = num_bitmaps + num_cont_code_addrs;
-        let total_words = 2 + len_payload;
-        let buf = unsafe { std::slice::from_raw_parts(base, total_words) };
+        let total_words = 4 + len_payload;
+        let buf = unsafe { std::slice::from_raw_parts(ptr.as_ptr(), total_words) };
         Self::from_mem(buf)
     }
     pub fn get_num_local_env_vars(&self) -> usize {
-        self.num_local_env_vars_stack
+        *self.num_local_env_vars_stack
     }
     pub fn bitmap_idx_is_ptr(&self, idx: usize) -> bool {
-        debug_assert!(idx < self.num_local_env_vars_stack);
+        debug_assert!(idx < *self.num_local_env_vars_stack);
         let word_idx = idx / PtrBitMap::BITS;
         let bit_idx = idx % PtrBitMap::BITS;
         self.ptr_bitmaps[word_idx].is_ptr(bit_idx)
@@ -206,10 +238,10 @@ impl<'a> ContinuationInfo<'a> {
         self.ptr_bitmaps.len()
     }
     pub fn get_num_cont(&self) -> usize {
-        self.num_cont_code_addrs
+        *self.num_cont_code_addrs
     }
     pub fn get_cont_at(&self, idx: usize) -> NonNull<usize> {
-        debug_assert!(idx < self.num_cont_code_addrs);
+        debug_assert!(idx < *self.num_cont_code_addrs);
         unsafe { NonNull::new_unchecked(self.cont_code_addrs[idx] as *mut usize) }
     }
 }
@@ -227,12 +259,31 @@ enum TyClosure {
 #[repr(C)]
 pub(crate) struct CodeRegionPtr(pub NonNull<u8>);
 
+/// todo: compress this / pack this into header of frame
 #[repr(usize)]
-pub(crate) enum StackFrame {
-    ApplicationFrame,
-    ContinuationFrame,
-    UpdateFrame,
-    EndFrame, // enqueued as the first item on the stack
+#[derive(Copy, Clone, Eq, PartialEq)]
+pub(crate) enum StackFrameType {
+    Application = 0,
+    Continuation,
+    Update,
+    End, // enqueued as the first item on the stack
+}
+
+impl<'a> TryFrom<&'a usize> for StackFrameType {
+    type Error = ();
+    fn try_from(v: &'a usize) -> Result<Self, Self::Error> {
+        const APPLICATION: usize = StackFrameType::Application as usize;
+        const CONTINUATION: usize = StackFrameType::Continuation as usize;
+        const UPDATE: usize = StackFrameType::Update as usize;
+        const END: usize = StackFrameType::End as usize;
+        match *v {
+            APPLICATION => Ok(Self::Application),
+            CONTINUATION => Ok(Self::Continuation),
+            UPDATE => Ok(Self::Update),
+            END => Ok(Self::End),
+            _ => Err(()),
+        }
+    }
 }
 
 /// the application frame needs to keep track of excess arguments
@@ -300,29 +351,27 @@ pub(crate) struct ApplicationFrame {
 /// - an eventual return to the continuation when the frame is popped
 ///
 /// layout on the stack:
-///   [0]               : pointer to contiguous `ContinuationInfo` layout in info memory
+///   [0] : pointer to contiguous `ContinuationInfo` layout in info memory
 ///   [1 .. 1 + n_vars] : captured live variables used by continuations
 pub(crate) struct ContinuationFrame<'stack, 'info> {
     // zero-copy view of continuation info living in another memory region
     cont_info: ContinuationInfo<'info>,
 
     // variables used by continuations (stored on the stack)
-    live_vars: &'stack [usize],
+    live_vars: &'stack mut [usize],
 }
 
 impl<'stack, 'info> ContinuationFrame<'stack, 'info> {
-    /// # Safety
-    /// - `mem[0]` must be a non-null, `usize`-aligned pointer to a valid, complete
-    ///   contiguous `ContinuationInfo` layout that remains live and unmodified
-    ///   for lifetime `'info`.
-    pub unsafe fn from_mem(mem: &'stack [usize]) -> Self {
-        assert!(!mem.is_empty());
-        let cont_info_ptr = NonNull::new(mem[0] as *mut usize).unwrap();
+    const HEADER_WORDS: usize = 1;
+
+    pub unsafe fn from_mem(mem: &'stack mut [usize]) -> Self {
+        assert!(mem.len() >= Self::HEADER_WORDS);
+        let (header, rest) = mem.split_at_mut(Self::HEADER_WORDS);
+        let cont_info_ptr = NonNull::new(header[0] as *mut usize).unwrap();
         let cont_info = unsafe { ContinuationInfo::from_raw_ptr(cont_info_ptr) };
         let num_vars = cont_info.get_num_local_env_vars();
-        let rest = &mem[1..];
         assert!(rest.len() >= num_vars);
-        let live_vars = &rest[..num_vars];
+        let live_vars = &mut rest[..num_vars];
         Self {
             cont_info,
             live_vars,
@@ -331,8 +380,14 @@ impl<'stack, 'info> ContinuationFrame<'stack, 'info> {
     pub fn cont_info(&self) -> &ContinuationInfo<'info> {
         &self.cont_info
     }
-    pub fn live_vars(&self) -> &'stack [usize] {
+    pub fn live_vars(&self) -> &[usize] {
         self.live_vars
+    }
+    pub fn live_vars_mut(&mut self) -> &mut [usize] {
+        self.live_vars
+    }
+    pub fn size_words(&self) -> usize {
+        Self::HEADER_WORDS + self.live_vars.len()
     }
 }
 
@@ -383,6 +438,8 @@ struct Closure {
     //   [free_variable: n_free_vars],
     //   [arg_applied: n_args_applied],
 }
+#[repr(C)]
+struct EndFrame {}
 
 impl Closure {
     pub fn get_info_addr(&self) -> NonNull<InfoTable> {
