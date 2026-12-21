@@ -143,6 +143,8 @@ pub(crate) struct CommonFrameInfo<'a> {
     entry_code_addr: &'a NonNull<usize>,
 }
 
+const FRAME_INFO_HEADER_WORDS: usize = 1;
+
 impl<'a> CommonFrameInfo<'a> {
     pub fn from_mem(buf: &'a [usize]) -> Self {
         assert!(buf.len() >= 2);
@@ -334,15 +336,106 @@ impl<'a> TryFrom<&'a usize> for StackFrameType {
 ///     - adjust the application frame to encode only remaining arguments; prepare
 ///       the used arguments for function application depending on calling
 ///       convention and jump to the entry code of the function
-#[repr(C)]
-pub(crate) struct ApplicationFrame {
-    // number of its assoicated arguments pushed onto the stack;
-    num_args_stack: u64,
-    //
-    // arguments follow
+pub(crate) struct ApplicationFrame<'stack, 'info> {
+    // zero-copy view of application frame info living in `'info` memory region
+    app_info: ApplicationInfo<'info>,
 
-    // force alignment to word
-    _align: [usize; 0],
+    // arguments
+    args: &'stack mut [usize],
+}
+
+impl<'stack, 'info> ApplicationFrame<'stack, 'info> {
+    pub unsafe fn from_mem(mem: &'stack mut [usize]) -> Self {
+        assert!(mem.len() >= FRAME_INFO_HEADER_WORDS);
+        let (header, rest) = mem.split_at_mut(FRAME_INFO_HEADER_WORDS);
+        let app_info_ptr = NonNull::new(header[0] as *mut usize).unwrap();
+        let app_info = unsafe { ApplicationInfo::from_raw_ptr(app_info_ptr) };
+        let num_args = app_info.get_num_args();
+        assert!(num_args <= rest.len());
+        Self {
+            app_info,
+            args: &mut rest[0..num_args],
+        }
+    }
+    pub fn app_info(&self) -> &ApplicationInfo<'info> {
+        &self.app_info
+    }
+    pub fn args(&self) -> &[usize] {
+        self.args
+    }
+    pub fn args_mut(&mut self) -> &mut [usize] {
+        self.args
+    }
+    pub fn size_words(&self) -> usize {
+        FRAME_INFO_HEADER_WORDS + self.args.len()
+    }
+}
+
+pub(crate) struct ApplicationInfo<'info> {
+    common_info: CommonFrameInfo<'info>,
+
+    // number of its associated arguments pushed onto the stack;
+    num_args: &'info usize,
+
+    // ceil(`num_args` / `PtrBitMap::BITS`) bitmaps
+    ptr_bitmaps: &'info [PtrBitMap],
+}
+
+impl<'info> ApplicationInfo<'info> {
+    pub fn from_mem(buf: &'info [usize]) -> Self {
+        let common_info = CommonFrameInfo::from_mem(&buf[..]);
+        assert!(CommonFrameInfo::size_words() + 1 <= buf.len());
+        assert!(matches!(
+            common_info.frame_type,
+            StackFrameType::Application
+        ));
+        let sz_words_header = CommonFrameInfo::size_words();
+        let num_args = &buf[sz_words_header];
+        let num_bitmaps = num_args.div_ceil(PtrBitMap::BITS);
+
+        let bitmaps_end = sz_words_header + 1 + num_bitmaps;
+        assert!(bitmaps_end <= buf.len());
+        let bitmaps_raw = &buf[sz_words_header + 1..bitmaps_end];
+        // notes
+        // - `PtrBitMap` is `#[repr(transparent)]` over `usize`, so:
+        //   `&'info [usize]` has identical layout and alignment as `&'info [PtrBitMap]`
+        let ptr_bitmaps = unsafe {
+            std::slice::from_raw_parts(bitmaps_raw.as_ptr().cast::<PtrBitMap>(), num_bitmaps)
+        };
+
+        Self {
+            common_info,
+            num_args,
+            ptr_bitmaps,
+        }
+    }
+    pub unsafe fn from_raw_ptr(ptr: NonNull<usize>) -> Self {
+        let sz_common = CommonFrameInfo::size_words();
+        let num_args = unsafe { &*ptr.add(sz_common).as_ptr() };
+        let num_bitmaps = num_args.div_ceil(PtrBitMap::BITS);
+        let total_words = sz_common + 1 + num_bitmaps;
+        let buf = unsafe { std::slice::from_raw_parts(ptr.as_ptr(), total_words) };
+        Self::from_mem(buf)
+    }
+    pub fn common_info(&self) -> &CommonFrameInfo<'info> {
+        &self.common_info
+    }
+    pub fn get_num_args(&self) -> usize {
+        *self.num_args
+    }
+    pub fn bitmap_idx_is_ptr(&self, idx: usize) -> bool {
+        debug_assert!(idx < *self.num_args);
+        let word_idx = idx / PtrBitMap::BITS;
+        let bit_idx = idx % PtrBitMap::BITS;
+        self.ptr_bitmaps[word_idx].is_ptr(bit_idx)
+    }
+    pub fn num_bitmaps(&self) -> usize {
+        self.ptr_bitmaps.len()
+    }
+    pub fn size_words(&self) -> usize {
+        // 1 for `num_args` field
+        CommonFrameInfo::size_words() + 1 + self.ptr_bitmaps.len()
+    }
 }
 
 /// This needs to store information of addresses to continuation code
@@ -381,11 +474,9 @@ pub(crate) struct ContinuationFrame<'stack, 'info> {
 }
 
 impl<'stack, 'info> ContinuationFrame<'stack, 'info> {
-    const HEADER_WORDS: usize = 1;
-
     pub unsafe fn from_mem(mem: &'stack mut [usize]) -> Self {
-        assert!(mem.len() >= Self::HEADER_WORDS);
-        let (header, rest) = mem.split_at_mut(Self::HEADER_WORDS);
+        assert!(mem.len() >= FRAME_INFO_HEADER_WORDS);
+        let (header, rest) = mem.split_at_mut(FRAME_INFO_HEADER_WORDS);
         let cont_info_ptr = NonNull::new(header[0] as *mut usize).unwrap();
         let cont_info = unsafe { ContinuationInfo::from_raw_ptr(cont_info_ptr) };
         let num_vars = cont_info.get_num_local_env_vars();
@@ -406,7 +497,7 @@ impl<'stack, 'info> ContinuationFrame<'stack, 'info> {
         self.live_vars
     }
     pub fn size_words(&self) -> usize {
-        Self::HEADER_WORDS + self.live_vars.len()
+        FRAME_INFO_HEADER_WORDS + self.live_vars.len()
     }
 }
 
@@ -422,13 +513,17 @@ impl<'stack, 'info> ContinuationFrame<'stack, 'info> {
 /// consumed by:
 /// - a return; read address of the thunk and overwrite the thunk with an
 ///   indirection closure (code jumps to the target closure of evaluated result)
-#[repr(C)]
 pub(crate) struct UpdateFrame {
+    // // todo
+    // update_info: UpdateInfo<'info>,
+
     // address to the updatable closure on the heap
     addr_updatable_closure: NonNull<usize>,
+}
 
-    // force alignment to word
-    _align: [usize; 0],
+pub(crate) struct EndFrame {
+    // // todo
+    // end_info: EndInfo<'info>,
 }
 
 /// this is kept in the heap
@@ -457,8 +552,6 @@ struct Closure {
     //   [free_variable: n_free_vars],
     //   [arg_applied: n_args_applied],
 }
-#[repr(C)]
-struct EndFrame {}
 
 impl Closure {
     pub fn get_info_addr(&self) -> NonNull<InfoTable> {
@@ -614,7 +707,7 @@ pub(crate) enum ByteCode {
     //
     // compile-time immediate operands: [n_args: usize, ptr_bitmap: [usize; w], args: [usize; n_args]]
     //   w = ceil(n_args / usize::BITS);
-    // note: bitmaps are inlined into ApplicationFrame, right before arguments
+    // note: bitmaps are stored in `ApplicationInfo` (referenced by `ApplicationFrame`)
     Apply,
 
     // return closure address
