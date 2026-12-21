@@ -513,12 +513,91 @@ impl<'stack, 'info> ContinuationFrame<'stack, 'info> {
 /// consumed by:
 /// - a return; read address of the thunk and overwrite the thunk with an
 ///   indirection closure (code jumps to the target closure of evaluated result)
-pub(crate) struct UpdateFrame {
-    // // todo
-    // update_info: UpdateInfo<'info>,
+/// layout on the stack:
+///   [0] : pointer to contiguous `UpdateInfo` layout in `'info` memory region
+///   [1] : address to the updatable closure (thunk) on the heap
+pub(crate) struct UpdateFrame<'stack, 'info> {
+    // zero-copy view of update frame info living in `'info` memory region
+    update_info: UpdateInfo<'info>,
 
-    // address to the updatable closure on the heap
-    addr_updatable_closure: NonNull<usize>,
+    // address to the updatable closure on the heap (stored on the stack)
+    addr_updatable_closure: &'stack mut usize,
+}
+
+impl<'stack, 'info> UpdateFrame<'stack, 'info> {
+    pub unsafe fn from_mem(mem: &'stack mut [usize]) -> Self {
+        assert!(mem.len() >= FRAME_INFO_HEADER_WORDS + 1);
+        let (header, rest) = mem.split_at_mut(FRAME_INFO_HEADER_WORDS);
+        let update_info_ptr = NonNull::new(header[0] as *mut usize).unwrap();
+        let update_info = unsafe { UpdateInfo::from_raw_ptr(update_info_ptr) };
+        let addr_updatable_closure = &mut rest[0];
+        Self {
+            update_info,
+            addr_updatable_closure,
+        }
+    }
+    pub fn update_info(&self) -> &UpdateInfo<'info> {
+        &self.update_info
+    }
+    pub fn addr_updatable_closure(&self) -> NonNull<usize> {
+        NonNull::new(*self.addr_updatable_closure as *mut usize).unwrap()
+    }
+    pub fn addr_updatable_closure_mut(&mut self) -> &mut usize {
+        self.addr_updatable_closure
+    }
+    pub fn size_words(&self) -> usize {
+        FRAME_INFO_HEADER_WORDS + 1
+    }
+}
+
+/// layout:
+///   [0..2] : common frame info: [usize; 2]
+///   [2]    : ptr_bitmap: PtrBitMap (1-bit field for the thunk pointer payload)
+pub(crate) struct UpdateInfo<'info> {
+    common_info: CommonFrameInfo<'info>,
+
+    // single bitmap word (1 bit field for the thunk pointer payload)
+    ptr_bitmap: &'info PtrBitMap,
+}
+
+impl<'info> UpdateInfo<'info> {
+    pub fn from_mem(buf: &'info [usize]) -> Self {
+        let sz_words_header = CommonFrameInfo::size_words();
+        let total_words = sz_words_header + 1;
+        assert!(total_words <= buf.len());
+        let common_info = CommonFrameInfo::from_mem(&buf[..]);
+        assert!(matches!(common_info.frame_type, StackFrameType::Update));
+
+        // notes
+        // - `PtrBitMap` is `#[repr(transparent)]` over `usize`, so:
+        //   `&'info usize` has identical layout and alignment as `&'info PtrBitMap`
+        let ptr_bitmap = unsafe { &*(&buf[sz_words_header] as *const usize).cast::<PtrBitMap>() };
+        debug_assert!(ptr_bitmap.is_ptr(0));
+
+        Self {
+            common_info,
+            ptr_bitmap,
+        }
+    }
+    pub unsafe fn from_raw_ptr(ptr: NonNull<usize>) -> Self {
+        let total_words = CommonFrameInfo::size_words() + 1;
+        let buf = unsafe { std::slice::from_raw_parts(ptr.as_ptr(), total_words) };
+        Self::from_mem(buf)
+    }
+    pub fn common_info(&self) -> &CommonFrameInfo<'info> {
+        &self.common_info
+    }
+    pub fn bitmap_idx_is_ptr(&self, idx: usize) -> bool {
+        debug_assert!(idx == 0);
+        self.ptr_bitmap.is_ptr(idx)
+    }
+    pub fn num_bitmaps(&self) -> usize {
+        1
+    }
+    pub fn size_words(&self) -> usize {
+        // 1 for `ptr_bitmap` field
+        CommonFrameInfo::size_words() + 1
+    }
 }
 
 pub(crate) struct EndFrame {
