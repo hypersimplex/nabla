@@ -136,7 +136,7 @@ impl PtrBitMap {
 pub(crate) struct CommonFrameInfo<'a> {
     frame_type: &'a StackFrameType,
 
-    // [reserved/ todo] meant to contain machine instructions instead of the VM
+    // [reserved/todo] meant to contain machine instructions instead of the VM
     // doing the interpretation (which avoid a need for this)
     //
     // set this to a dummy non-null address for now
@@ -146,6 +146,8 @@ pub(crate) struct CommonFrameInfo<'a> {
 impl<'a> CommonFrameInfo<'a> {
     pub fn from_mem(buf: &'a [usize]) -> Self {
         assert!(buf.len() >= 2);
+        StackFrameType::try_from(&buf[0]).unwrap();
+        assert_ne!(buf[1], 0);
         let frame_type = unsafe { std::mem::transmute(&buf[0]) };
         let entry_code_addr = unsafe { &*(&buf[1] as *const usize).cast::<NonNull<usize>>() };
         CommonFrameInfo {
@@ -153,6 +155,14 @@ impl<'a> CommonFrameInfo<'a> {
             entry_code_addr,
         }
     }
+    pub fn size_words() -> usize {
+        std::mem::size_of::<StackFrameType>() / std::mem::size_of::<usize>()
+            + std::mem::size_of::<NonNull<usize>>() / std::mem::size_of::<usize>()
+    }
+}
+
+fn dispatch_by_frame_type(buf: &[usize]) {
+    todo!();
 }
 
 /// This stores layout info of live variables (used by continuation) in the
@@ -191,15 +201,16 @@ impl<'a> ContinuationInfo<'a> {
             common_info.frame_type,
             StackFrameType::Continuation
         ));
-        let num_local_env_vars_stack = &buf[2];
-        let num_cont_code_addrs = &buf[3];
+        let sz_words_header = CommonFrameInfo::size_words();
+        let num_local_env_vars_stack = &buf[sz_words_header];
+        let num_cont_code_addrs = &buf[sz_words_header + 1];
         let num_bitmaps = num_local_env_vars_stack.div_ceil(PtrBitMap::BITS);
         let len_payload = num_bitmaps + num_cont_code_addrs;
-        let total_words = 4 + len_payload;
+        let total_words = sz_words_header + 2 + len_payload;
         assert!(total_words <= buf.len());
 
-        let bitmaps_end = 4 + num_bitmaps;
-        let bitmaps_raw = &buf[4..bitmaps_end];
+        let bitmaps_end = sz_words_header + 2 + num_bitmaps;
+        let bitmaps_raw = &buf[sz_words_header + 2..bitmaps_end];
         // notes
         // - `PtrBitMap` is `#[repr(transparent)]` over `usize`, so:
         //   `&'a [usize]` has identical layout and alignment as `&'a [PtrBitMap]`
@@ -217,11 +228,12 @@ impl<'a> ContinuationInfo<'a> {
         }
     }
     pub unsafe fn from_raw_ptr(ptr: NonNull<usize>) -> Self {
-        let num_local_env_vars_stack = unsafe { &*ptr.add(2).as_ptr() };
-        let num_cont_code_addrs = unsafe { &*ptr.add(3).as_ptr() };
+        let sz_common = CommonFrameInfo::size_words();
+        let num_local_env_vars_stack = unsafe { &*ptr.add(sz_common).as_ptr() };
+        let num_cont_code_addrs = unsafe { &*ptr.add(sz_common + 1).as_ptr() };
         let num_bitmaps = num_local_env_vars_stack.div_ceil(PtrBitMap::BITS);
         let len_payload = num_bitmaps + num_cont_code_addrs;
-        let total_words = 4 + len_payload;
+        let total_words = sz_common + 2 + len_payload;
         let buf = unsafe { std::slice::from_raw_parts(ptr.as_ptr(), total_words) };
         Self::from_mem(buf)
     }
@@ -242,8 +254,13 @@ impl<'a> ContinuationInfo<'a> {
     }
     pub fn get_cont_at(&self, idx: usize) -> NonNull<usize> {
         debug_assert!(idx < *self.num_cont_code_addrs);
-        unsafe { NonNull::new_unchecked(self.cont_code_addrs[idx] as *mut usize) }
+        NonNull::new(self.cont_code_addrs[idx] as *mut usize).unwrap()
     }
+    pub fn size_words(&self) -> usize {
+        // 2 for `num_local_env_vars_stack` and `num_cont_code_addrs` fields
+        CommonFrameInfo::size_words() + 2 + self.ptr_bitmaps.len() + self.cont_code_addrs.len()
+    }
+    // [todo] builders
 }
 
 #[repr(u64)]
@@ -268,6 +285,8 @@ pub(crate) enum StackFrameType {
     Update,
     End, // enqueued as the first item on the stack
 }
+
+const _: () = assert!(std::mem::size_of::<StackFrameType>() % std::mem::size_of::<usize>() == 0);
 
 impl<'a> TryFrom<&'a usize> for StackFrameType {
     type Error = ();
