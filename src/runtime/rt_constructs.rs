@@ -29,7 +29,63 @@ use crate::runtime::gc;
 /// unified stack for STG
 /// for now reserve max size of stack up front
 const SZ_WORDS_STACK: usize = 1usize << 23; // 64 MiB, 64-bit size word
-pub(crate) struct Stack(pub [usize; SZ_WORDS_STACK]);
+pub(crate) struct Stack {
+    mem: Box<[usize]>,
+    sp: isize, // points to the top occupied word (grows downward from SZ_WORDS_STACK)
+}
+
+impl Stack {
+    pub fn new() -> Self {
+        Stack {
+            mem: vec![0; SZ_WORDS_STACK].into_boxed_slice(),
+            sp: SZ_WORDS_STACK as isize,
+        }
+    }
+    pub fn len(&self) -> usize {
+        (SZ_WORDS_STACK as isize - self.sp) as usize
+    }
+    pub fn push(&mut self, val: usize) {
+        assert!(self.sp > 0, "stack overflow");
+        self.sp -= 1;
+        self.mem[self.sp as usize] = val;
+    }
+    pub fn pop(&mut self) -> usize {
+        assert!(self.sp < SZ_WORDS_STACK as isize, "stack underflow");
+        let val = self.mem[self.sp as usize];
+        self.sp += 1;
+        val
+    }
+    pub fn pop_n(&mut self, n: usize) {
+        let new_sp = self.sp + (n as isize);
+        assert!(new_sp <= SZ_WORDS_STACK as isize, "stack underflow");
+        self.sp = new_sp;
+    }
+    pub fn get_offset_to_sp(&self, offset: isize) -> usize {
+        let idx = self.sp + offset;
+        assert!(idx >= 0 && idx < SZ_WORDS_STACK as isize);
+        self.mem[idx as usize]
+    }
+    pub fn top_slice_mut(&mut self) -> &mut [usize] {
+        &mut self.mem[self.sp as usize..]
+    }
+    pub unsafe fn top_frame_type(&self) -> StackFrameType {
+        assert!(self.sp < SZ_WORDS_STACK as isize, "stack is empty");
+        let info_ptr = NonNull::new(self.mem[self.sp as usize] as *mut usize).unwrap();
+        let common_info = unsafe { CommonFrameInfo::from_raw_ptr(info_ptr) };
+        common_info.frame_type()
+    }
+    /// user need to make sure that the operation is valid, eg: EndFrame is
+    /// never popped but halt the program instead
+    pub fn pop_frame(&mut self) {
+        todo!();
+    }
+    pub fn push_frame(&mut self, n_words: usize, mut f: impl FnMut(&mut [usize])) {
+        assert!(self.sp >= n_words as isize, "stack overflow");
+        self.sp -= n_words as isize;
+        let start = self.sp as usize;
+        f(&mut self.mem[start..start + n_words]);
+    }
+}
 
 /// [todo]
 /// used for return convention of STG, where
@@ -157,14 +213,17 @@ impl<'a> CommonFrameInfo<'a> {
             entry_code_addr,
         }
     }
+    pub unsafe fn from_raw_ptr(ptr: NonNull<usize>) -> Self {
+        let buf = unsafe { std::slice::from_raw_parts(ptr.as_ptr(), Self::size_words()) };
+        Self::from_mem(buf)
+    }
     pub fn size_words() -> usize {
         std::mem::size_of::<StackFrameType>() / std::mem::size_of::<usize>()
             + std::mem::size_of::<NonNull<usize>>() / std::mem::size_of::<usize>()
     }
-}
-
-fn dispatch_by_frame_type(buf: &[usize]) {
-    todo!();
+    pub fn frame_type(&self) -> StackFrameType {
+        *self.frame_type
+    }
 }
 
 /// This stores layout info of live variables (used by continuation) in the

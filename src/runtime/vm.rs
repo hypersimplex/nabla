@@ -6,11 +6,7 @@ use std::ptr;
 #[expect(dead_code, reason = "WIP VM entry point not yet wired into pipeline")]
 #[expect(unused_variables, unused_mut, reason = "WIP VM interpreter loop")]
 pub(crate) fn run(code_region: &Vec<usize>, static_mem_region: &Vec<usize>) {
-    // todo: adjust this size
-    // 64 MiB
-    // planned: use unified stack layout with StackFrame headers and payload
-    let mut stack: Vec<usize> = Vec::new();
-    stack.reserve((1usize << 26) / std::mem::size_of::<usize>());
+    let mut stack = Stack::new();
 
     // 64 MiB
     // [todo] siwtch to use `Closure` from rt_constructs.rs; NodeInfo is just to compile for now
@@ -29,41 +25,28 @@ pub(crate) fn run(code_region: &Vec<usize>, static_mem_region: &Vec<usize>) {
         use ByteCode::*;
         match byte_code {
             Int64Add => {
-                let item = stack.pop().unwrap();
-                let a = item as i64;
-                let item = stack.pop().unwrap();
-                let b = item as i64;
+                let (a, b) = pop_two_i64(&mut stack);
                 let r = a + b;
                 // todo: determine convention of where to store/pass the result
                 regs.prim_i64 = r;
                 pc += 1;
             }
             Int64Sub => {
-                // todo: determine convention for ordering of arguments
-                let item = stack.pop().unwrap();
-                let a = item as i64;
-                let item = stack.pop().unwrap();
-                let b = item as i64;
+                let (a, b) = pop_two_i64(&mut stack);
                 let r = a - b;
                 // todo: determine convention of where to store/pass the result
                 regs.prim_i64 = r;
                 pc += 1;
             }
             Int64Mul => {
-                let item = stack.pop().unwrap();
-                let a = item as i64;
-                let item = stack.pop().unwrap();
-                let b = item as i64;
+                let (a, b) = pop_two_i64(&mut stack);
                 let r = a * b;
                 // todo: determine convention of where to store/pass the result
                 regs.prim_i64 = r;
                 pc += 1;
             }
             Int64Div => {
-                let item = stack.pop().unwrap();
-                let a = item as i64;
-                let item = stack.pop().unwrap();
-                let b = item as i64;
+                let (a, b) = pop_two_i64(&mut stack);
                 if b == 0 {
                     // todo: exception handling
                     panic!("division by zero in Int64Div");
@@ -74,18 +57,14 @@ pub(crate) fn run(code_region: &Vec<usize>, static_mem_region: &Vec<usize>) {
                 pc += 1;
             }
             Int64Neg => {
-                let item = stack.pop().unwrap();
-                let a = item as i64;
+                let a = pop_i64(&mut stack);
                 let r = -a;
                 // todo: determine convention of where to store/pass the result
                 regs.prim_i64 = r;
                 pc += 1;
             }
             Int64Eq => {
-                let item = stack.pop().unwrap();
-                let a = item as i64;
-                let item = stack.pop().unwrap();
-                let b = item as i64;
+                let (a, b) = pop_two_i64(&mut stack);
                 let r = if a == b { 1 } else { 0 };
                 // todo: determine convention of where to store/pass the result
                 // todo: use a shared static lifetime Bool structure instead
@@ -93,138 +72,98 @@ pub(crate) fn run(code_region: &Vec<usize>, static_mem_region: &Vec<usize>) {
                 pc += 1;
             }
             Int64Lt => {
-                let item = stack.pop().unwrap();
-                let a = item as i64;
-                let item = stack.pop().unwrap();
-                let b = item as i64;
+                let (a, b) = pop_two_i64(&mut stack);
                 let r = if a < b { 1 } else { 0 };
                 // todo: determine convention of where to store/pass the result
                 regs.prim_i64 = r;
                 pc += 1;
             }
             Int64Le => {
-                let item = stack.pop().unwrap();
-                let a = item as i64;
-                let item = stack.pop().unwrap();
-                let b = item as i64;
+                let (a, b) = pop_two_i64(&mut stack);
                 let r = if a <= b { 1 } else { 0 };
                 // todo: determine convention of where to store/pass the result
                 regs.prim_i64 = r;
                 pc += 1;
             }
             Int64Gt => {
-                let item = stack.pop().unwrap();
-                let a = item as i64;
-                let item = stack.pop().unwrap();
-                let b = item as i64;
+                let (a, b) = pop_two_i64(&mut stack);
                 let r = if a > b { 1 } else { 0 };
                 // todo: determine convention of where to store/pass the result
                 regs.prim_i64 = r;
                 pc += 1;
             }
             Int64Ge => {
-                let item = stack.pop().unwrap();
-                let a = item as i64;
-                let item = stack.pop().unwrap();
-                let b = item as i64;
+                let (a, b) = pop_two_i64(&mut stack);
                 let r = if a >= b { 1 } else { 0 };
                 // todo: determine convention of where to store/pass the result
                 regs.prim_i64 = r;
                 pc += 1;
             }
             Float64Add => {
-                let item = stack.pop().unwrap();
-                let a = f64::from_bits(item as u64);
-                let item = stack.pop().unwrap();
-                let b = f64::from_bits(item as u64);
+                let (a, b) = pop_two_f64(&mut stack);
                 let r = a + b;
                 // todo: determine convention of where to store/pass the result
                 regs.prim_f64 = r;
                 pc += 1;
             }
             Float64Sub => {
-                let item = stack.pop().unwrap();
-                let a = f64::from_bits(item as u64);
-                let item = stack.pop().unwrap();
-                let b = f64::from_bits(item as u64);
+                let (a, b) = pop_two_f64(&mut stack);
                 let r = a - b;
                 // todo: determine convention of where to store/pass the result
                 regs.prim_f64 = r;
                 pc += 1;
             }
             Float64Mul => {
-                let item = stack.pop().unwrap();
-                let a = f64::from_bits(item as u64);
-                let item = stack.pop().unwrap();
-                let b = f64::from_bits(item as u64);
+                let (a, b) = pop_two_f64(&mut stack);
                 let r = a * b;
                 // todo: determine convention of where to store/pass the result
                 regs.prim_f64 = r;
                 pc += 1;
             }
             Float64Div => {
-                let item = stack.pop().unwrap();
-                let a = f64::from_bits(item as u64);
-                let item = stack.pop().unwrap();
-                let b = f64::from_bits(item as u64);
+                let (a, b) = pop_two_f64(&mut stack);
                 let r = a / b;
                 // todo: determine convention of where to store/pass the result
                 regs.prim_f64 = r;
                 pc += 1;
             }
             Float64Neg => {
-                let item = stack.pop().unwrap();
-                let a = f64::from_bits(item as u64);
+                let a = pop_f64(&mut stack);
                 let r = -a;
                 // todo: determine convention of where to store/pass the result
                 regs.prim_f64 = r;
                 pc += 1;
             }
             Float64Eq => {
-                let item = stack.pop().unwrap();
-                let a = f64::from_bits(item as u64);
-                let item = stack.pop().unwrap();
-                let b = f64::from_bits(item as u64);
+                let (a, b) = pop_two_f64(&mut stack);
                 let r = if a == b { 1 } else { 0 };
                 // todo: determine convention of where to store/pass the result
                 regs.prim_i64 = r;
                 pc += 1;
             }
             Float64Lt => {
-                let item = stack.pop().unwrap();
-                let a = f64::from_bits(item as u64);
-                let item = stack.pop().unwrap();
-                let b = f64::from_bits(item as u64);
+                let (a, b) = pop_two_f64(&mut stack);
                 let r = if a < b { 1 } else { 0 };
                 // todo: determine convention of where to store/pass the result
                 regs.prim_i64 = r;
                 pc += 1;
             }
             Float64Le => {
-                let item = stack.pop().unwrap();
-                let a = f64::from_bits(item as u64);
-                let item = stack.pop().unwrap();
-                let b = f64::from_bits(item as u64);
+                let (a, b) = pop_two_f64(&mut stack);
                 let r = if a <= b { 1 } else { 0 };
                 // todo: determine convention of where to store/pass the result
                 regs.prim_i64 = r;
                 pc += 1;
             }
             Float64Gt => {
-                let item = stack.pop().unwrap();
-                let a = f64::from_bits(item as u64);
-                let item = stack.pop().unwrap();
-                let b = f64::from_bits(item as u64);
+                let (a, b) = pop_two_f64(&mut stack);
                 let r = if a > b { 1 } else { 0 };
                 // todo: determine convention of where to store/pass the result
                 regs.prim_i64 = r;
                 pc += 1;
             }
             Float64Ge => {
-                let item = stack.pop().unwrap();
-                let a = f64::from_bits(item as u64);
-                let item = stack.pop().unwrap();
-                let b = f64::from_bits(item as u64);
+                let (a, b) = pop_two_f64(&mut stack);
                 let r = if a >= b { 1 } else { 0 };
                 // todo: determine convention of where to store/pass the result
                 regs.prim_i64 = r;
@@ -247,9 +186,7 @@ pub(crate) fn run(code_region: &Vec<usize>, static_mem_region: &Vec<usize>) {
             }
             Float64FromInt64 => {
                 // takes 1 runtime operand (word-size)
-
-                let item = stack.pop().unwrap();
-                let a = item as i64;
+                let a = pop_i64(&mut stack);
                 let r = a as f64;
                 regs.prim_f64 = r;
 
@@ -257,9 +194,7 @@ pub(crate) fn run(code_region: &Vec<usize>, static_mem_region: &Vec<usize>) {
             }
             Int64FromFloat64 => {
                 // takes 1 runtime operand (word-size)
-
-                let item = stack.pop().unwrap();
-                let a = f64::from_bits(item as u64);
+                let a = pop_f64(&mut stack);
                 let r = a as i64;
                 regs.prim_i64 = r;
 
@@ -272,8 +207,7 @@ pub(crate) fn run(code_region: &Vec<usize>, static_mem_region: &Vec<usize>) {
             JumpIfFalse => {
                 let target_pc = code_region[pc + 1];
                 // todo: determine convention of where to get the runtime/dynamic input
-                let item = stack.pop().unwrap();
-                let a = item as i64;
+                let a = pop_i64(&mut stack);
                 if a == 0 {
                     pc = target_pc;
                 } else {
@@ -342,11 +276,10 @@ pub(crate) fn run(code_region: &Vec<usize>, static_mem_region: &Vec<usize>) {
             }
             PushLocal => {
                 // todo: use a reference frame base instead
-                let offset = code_region[pc + 1] as i64;
+                let offset = code_region[pc + 1] as isize;
                 debug_assert!(offset >= 0);
                 assert!((offset as usize) < stack.len());
-                let stack_idx = stack.len() - 1 - (offset as usize);
-                let val = stack[stack_idx];
+                let val = stack.get_offset_to_sp(offset);
                 stack.push(val);
                 pc += 2;
             }
@@ -364,4 +297,48 @@ pub(crate) fn run(code_region: &Vec<usize>, static_mem_region: &Vec<usize>) {
             }
         }
     }
+}
+
+fn pop_i64(stack: &mut Stack) -> i64 {
+    let a = stack.get_offset_to_sp(0) as i64;
+    stack.pop_n(1);
+    a
+}
+
+fn pop_two_i64(stack: &mut Stack) -> (i64, i64) {
+    // todo: determine convention for ordering of arguments
+    let a = stack.get_offset_to_sp(0) as i64;
+    let b = stack.get_offset_to_sp(1) as i64;
+    stack.pop_n(2);
+    (a, b)
+}
+
+fn pop_f64(stack: &mut Stack) -> f64 {
+    let a = f64::from_bits(stack.get_offset_to_sp(0) as u64);
+    stack.pop_n(1);
+    a
+}
+
+fn pop_two_f64(stack: &mut Stack) -> (f64, f64) {
+    // todo: determine convention for ordering of arguments
+    let a = f64::from_bits(stack.get_offset_to_sp(0) as u64);
+    let b = f64::from_bits(stack.get_offset_to_sp(1) as u64);
+    stack.pop_n(2);
+    (a, b)
+}
+
+fn dispatch_by_frame_type(stack: &mut Stack) {
+    match unsafe { stack.top_frame_type() } {
+        StackFrameType::Application => {
+            todo!();
+        }
+        StackFrameType::Continuation => {
+            todo!();
+        }
+        StackFrameType::Update => {
+            todo!();
+        }
+        _ => {}
+    }
+    todo!();
 }
