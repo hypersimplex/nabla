@@ -71,8 +71,7 @@ impl Stack {
     pub unsafe fn top_frame_type(&self) -> StackFrameType {
         assert!(self.sp < SZ_WORDS_STACK as isize, "stack is empty");
         let info_ptr = NonNull::new(self.mem[self.sp as usize] as *mut usize).unwrap();
-        let common_info = unsafe { CommonFrameInfo::from_raw_ptr(info_ptr) };
-        common_info.frame_type()
+        unsafe { CommonFrameInfo::frame_type_from_raw_ptr(info_ptr) }
     }
     /// user need to make sure that the operation is valid, eg: EndFrame is
     /// never popped but halt the program instead
@@ -182,47 +181,108 @@ struct PtrBitMap {
 impl PtrBitMap {
     pub const BITS: usize = usize::BITS as usize;
 
+    pub fn slice_from_words(words: &[usize]) -> &[Self] {
+        unsafe { std::slice::from_raw_parts(words.as_ptr().cast::<Self>(), words.len()) }
+    }
     pub fn is_ptr(&self, idx: usize) -> bool {
         debug_assert!(idx < Self::BITS);
         self.bitmap & (1usize << idx) != 0
     }
 }
 
-/// structure shared by all frame types
-pub(crate) struct CommonFrameInfo<'a> {
-    frame_type: &'a StackFrameType,
-
+/// structure shared by all frame info tables and meant to be used as a view
+/// of the underlying memory
+///
+/// the purpose of sharing is to enable a uniform layout for runtime GC
+#[repr(C)]
+struct CommonFrameHeader {
+    frame_type: StackFrameType,
     // [reserved/todo] meant to contain machine instructions instead of the VM
-    // doing the interpretation (which avoid a need for this)
-    //
-    // set this to a dummy non-null address for now
-    entry_code_addr: &'a NonNull<usize>,
+    // doing the interpretation; this is a placeholder for now and will not be
+    // dereferenced
+    entry_code_addr: NonNull<usize>,
+    // number of stack payload words immediately following the info-table pointer word
+    num_payload_words: usize,
+}
+
+impl CommonFrameHeader {
+    const WORDS: usize = std::mem::size_of::<Self>() / std::mem::size_of::<usize>();
+
+    unsafe fn from_raw_ptr<'a>(ptr: NonNull<usize>) -> &'a Self {
+        debug_assert!(StackFrameType::try_from(unsafe { &*ptr.as_ptr() }).is_ok());
+        debug_assert_ne!(unsafe { *ptr.add(1).as_ptr() }, 0);
+        unsafe { &*ptr.cast::<Self>().as_ptr() }
+    }
+}
+
+const _: () = assert!(
+    std::mem::size_of::<CommonFrameHeader>() == 3 * std::mem::size_of::<usize>()
+        && std::mem::align_of::<CommonFrameHeader>() == std::mem::align_of::<usize>()
+);
+
+/// view shared by all frame info tables
+///   [0..3]     : CommonFrameHeader { frame_type, entry_code_addr, num_payload_words }
+///   [3..3 + w] : PtrBitMap[w], where w = ceil(num_payload_words / PtrBitMap::BITS)
+pub(crate) struct CommonFrameInfo<'a> {
+    header: &'a CommonFrameHeader,
+    ptr_bitmaps: &'a [PtrBitMap],
 }
 
 const FRAME_INFO_HEADER_WORDS: usize = 1;
 
 impl<'a> CommonFrameInfo<'a> {
     pub fn from_mem(buf: &'a [usize]) -> Self {
-        assert!(buf.len() >= 2);
-        StackFrameType::try_from(&buf[0]).unwrap();
-        assert_ne!(buf[1], 0);
-        let frame_type = unsafe { std::mem::transmute(&buf[0]) };
-        let entry_code_addr = unsafe { &*(&buf[1] as *const usize).cast::<NonNull<usize>>() };
+        assert!(buf.len() >= CommonFrameHeader::WORDS);
+        debug_assert!(StackFrameType::try_from(&buf[0]).is_ok());
+        let header = unsafe { &*buf.as_ptr().cast::<CommonFrameHeader>() };
+        let num_bitmaps = header.num_payload_words.div_ceil(PtrBitMap::BITS);
+        let bitmaps_raw = &buf[CommonFrameHeader::WORDS..CommonFrameHeader::WORDS + num_bitmaps];
+        let ptr_bitmaps = PtrBitMap::slice_from_words(bitmaps_raw);
         CommonFrameInfo {
-            frame_type,
-            entry_code_addr,
+            header,
+            ptr_bitmaps,
         }
     }
     pub unsafe fn from_raw_ptr(ptr: NonNull<usize>) -> Self {
-        let buf = unsafe { std::slice::from_raw_parts(ptr.as_ptr(), Self::size_words()) };
-        Self::from_mem(buf)
+        let header = unsafe { CommonFrameHeader::from_raw_ptr(ptr) };
+        let num_bitmaps = header.num_payload_words.div_ceil(PtrBitMap::BITS);
+        let bitmaps_ptr = unsafe {
+            ptr.add(CommonFrameHeader::WORDS)
+                .as_ptr()
+                .cast::<PtrBitMap>()
+        };
+        let ptr_bitmaps = unsafe { std::slice::from_raw_parts(bitmaps_ptr, num_bitmaps) };
+        CommonFrameInfo {
+            header,
+            ptr_bitmaps,
+        }
     }
-    pub fn size_words() -> usize {
-        std::mem::size_of::<StackFrameType>() / std::mem::size_of::<usize>()
-            + std::mem::size_of::<NonNull<usize>>() / std::mem::size_of::<usize>()
+    pub unsafe fn frame_type_from_raw_ptr(ptr: NonNull<usize>) -> StackFrameType {
+        unsafe { CommonFrameHeader::from_raw_ptr(ptr).frame_type }
+    }
+    pub unsafe fn num_payload_words_from_raw_ptr(ptr: NonNull<usize>) -> usize {
+        unsafe { CommonFrameHeader::from_raw_ptr(ptr).num_payload_words }
+    }
+    pub fn entry_code_addr(&self) -> NonNull<usize> {
+        self.header.entry_code_addr
     }
     pub fn frame_type(&self) -> StackFrameType {
-        *self.frame_type
+        self.header.frame_type
+    }
+    pub fn num_payload_words(&self) -> usize {
+        self.header.num_payload_words
+    }
+    pub fn num_bitmaps(&self) -> usize {
+        self.ptr_bitmaps.len()
+    }
+    pub fn bitmap_idx_is_ptr(&self, idx: usize) -> bool {
+        debug_assert!(idx < self.header.num_payload_words);
+        let word_idx = idx / PtrBitMap::BITS;
+        let bit_idx = idx % PtrBitMap::BITS;
+        self.ptr_bitmaps[word_idx].is_ptr(bit_idx)
+    }
+    pub fn size_words(&self) -> usize {
+        CommonFrameHeader::WORDS + self.ptr_bitmaps.len()
     }
 }
 
@@ -230,98 +290,64 @@ impl<'a> CommonFrameInfo<'a> {
 /// Continuation Frame, and the addresses to code entry points of continuations.
 ///
 /// layout:
-///   [0..2]                             : common frame info: [usize; 2]
-///   [2]                                : num_local_env_vars_stack: usize
-///   [3]                                : num_cont_code_addrs: usize
-///   [4 .. 4 + num_bitmaps]             : PtrBitMap[num_bitmaps]
-///   [4 + num_bitmaps .. total_words]   : continuation_code_addrs[num_cont_code_addrs]
+///   [0..3 + num_bitmaps]                                       : CommonFrameInfo (where num_payload_words = num_local_env_vars_stack)
+///   [3 + num_bitmaps]                                          : num_cont_code_addrs: usize
+///   [4 + num_bitmaps .. 4 + num_bitmaps + num_cont_code_addrs] : cont_code_addrs[num_cont_code_addrs]
 ///
-///   where `num_bitmaps = ceil(num_local_env_vars_stack / (sizeof(PtrBitMap) * 8))`.
-///
+///   where `num_bitmaps = ceil(num_local_env_vars_stack / PtrBitMap::BITS)`.
 pub(crate) struct ContinuationInfo<'a> {
+    // a view of common frame data
     common_info: CommonFrameInfo<'a>,
 
-    // number of its local environment variables pushed onto the stack;
-    num_local_env_vars_stack: &'a usize,
-
-    // number of addresses to continuation code
-    num_cont_code_addrs: &'a usize,
-
-    // ceil(`num_local_env_vars_stack` / `PtrBitMap::BITS`) bitmaps
-    ptr_bitmaps: &'a [PtrBitMap],
-
-    // `num_cont_code_addrs` addresses to continuation code
+    // continuation code entry addresses
     cont_code_addrs: &'a [usize],
 }
 
 impl<'a> ContinuationInfo<'a> {
     pub fn from_mem(buf: &'a [usize]) -> Self {
-        assert!(buf.len() >= 4);
-        let common_info = CommonFrameInfo::from_mem(&buf[..]);
-        assert!(matches!(
-            common_info.frame_type,
-            StackFrameType::Continuation
-        ));
-        let sz_words_header = CommonFrameInfo::size_words();
-        let num_local_env_vars_stack = &buf[sz_words_header];
-        let num_cont_code_addrs = &buf[sz_words_header + 1];
-        let num_bitmaps = num_local_env_vars_stack.div_ceil(PtrBitMap::BITS);
-        let len_payload = num_bitmaps + num_cont_code_addrs;
-        let total_words = sz_words_header + 2 + len_payload;
-        assert!(total_words <= buf.len());
-
-        let bitmaps_end = sz_words_header + 2 + num_bitmaps;
-        let bitmaps_raw = &buf[sz_words_header + 2..bitmaps_end];
-        // notes
-        // - `PtrBitMap` is `#[repr(transparent)]` over `usize`, so:
-        //   `&'a [usize]` has identical layout and alignment as `&'a [PtrBitMap]`
-        let ptr_bitmaps = unsafe {
-            std::slice::from_raw_parts(bitmaps_raw.as_ptr().cast::<PtrBitMap>(), num_bitmaps)
-        };
-        let cont_code_addrs = &buf[bitmaps_end..total_words];
+        let common_info = CommonFrameInfo::from_mem(buf);
+        debug_assert_eq!(common_info.frame_type(), StackFrameType::Continuation);
+        let tail_start = common_info.size_words();
+        let num_cont = buf[tail_start];
+        let cont_code_addrs = &buf[tail_start + 1..tail_start + 1 + num_cont];
 
         Self {
             common_info,
-            num_local_env_vars_stack,
-            num_cont_code_addrs,
-            ptr_bitmaps,
             cont_code_addrs,
         }
     }
     pub unsafe fn from_raw_ptr(ptr: NonNull<usize>) -> Self {
-        let sz_common = CommonFrameInfo::size_words();
-        let num_local_env_vars_stack = unsafe { &*ptr.add(sz_common).as_ptr() };
-        let num_cont_code_addrs = unsafe { &*ptr.add(sz_common + 1).as_ptr() };
-        let num_bitmaps = num_local_env_vars_stack.div_ceil(PtrBitMap::BITS);
-        let len_payload = num_bitmaps + num_cont_code_addrs;
-        let total_words = sz_common + 2 + len_payload;
-        let buf = unsafe { std::slice::from_raw_parts(ptr.as_ptr(), total_words) };
-        Self::from_mem(buf)
+        let common_info = unsafe { CommonFrameInfo::from_raw_ptr(ptr) };
+        debug_assert_eq!(common_info.frame_type(), StackFrameType::Continuation);
+        let tail_ptr = unsafe { ptr.add(common_info.size_words()).as_ptr() };
+        let num_cont = unsafe { *tail_ptr };
+        let cont_code_addrs = unsafe { std::slice::from_raw_parts(tail_ptr.add(1), num_cont) };
+        Self {
+            common_info,
+            cont_code_addrs,
+        }
+    }
+    pub fn common_info(&self) -> &CommonFrameInfo<'a> {
+        &self.common_info
     }
     pub fn get_num_local_env_vars(&self) -> usize {
-        *self.num_local_env_vars_stack
+        self.common_info.num_payload_words()
     }
     pub fn bitmap_idx_is_ptr(&self, idx: usize) -> bool {
-        debug_assert!(idx < *self.num_local_env_vars_stack);
-        let word_idx = idx / PtrBitMap::BITS;
-        let bit_idx = idx % PtrBitMap::BITS;
-        self.ptr_bitmaps[word_idx].is_ptr(bit_idx)
+        self.common_info.bitmap_idx_is_ptr(idx)
     }
     pub fn num_bitmaps(&self) -> usize {
-        self.ptr_bitmaps.len()
+        self.common_info.num_bitmaps()
     }
     pub fn get_num_cont(&self) -> usize {
-        *self.num_cont_code_addrs
+        self.cont_code_addrs.len()
     }
     pub fn get_cont_at(&self, idx: usize) -> NonNull<usize> {
-        debug_assert!(idx < *self.num_cont_code_addrs);
         NonNull::new(self.cont_code_addrs[idx] as *mut usize).unwrap()
     }
     pub fn size_words(&self) -> usize {
-        // 2 for `num_local_env_vars_stack` and `num_cont_code_addrs` fields
-        CommonFrameInfo::size_words() + 2 + self.ptr_bitmaps.len() + self.cont_code_addrs.len()
+        self.common_info.size_words() + 1 + self.cont_code_addrs.len()
     }
-    // [todo] builders
 }
 
 #[repr(u64)]
@@ -339,15 +365,13 @@ pub(crate) struct CodeRegionPtr(pub NonNull<u8>);
 
 /// todo: compress this / pack this into header of frame
 #[repr(usize)]
-#[derive(Copy, Clone, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(crate) enum StackFrameType {
     Application = 0,
     Continuation,
     Update,
     End, // enqueued as the first item on the stack
 }
-
-const _: () = assert!(std::mem::size_of::<StackFrameType>() % std::mem::size_of::<usize>() == 0);
 
 impl<'a> TryFrom<&'a usize> for StackFrameType {
     type Error = ();
@@ -430,70 +454,38 @@ impl<'stack, 'info> ApplicationFrame<'stack, 'info> {
     }
 }
 
+/// layout:
+///   [0..3 + num_bitmaps] : CommonFrameInfo (where num_payload_words = num_args)
 pub(crate) struct ApplicationInfo<'info> {
     common_info: CommonFrameInfo<'info>,
-
-    // number of its associated arguments pushed onto the stack;
-    num_args: &'info usize,
-
-    // ceil(`num_args` / `PtrBitMap::BITS`) bitmaps
-    ptr_bitmaps: &'info [PtrBitMap],
 }
 
 impl<'info> ApplicationInfo<'info> {
     pub fn from_mem(buf: &'info [usize]) -> Self {
-        let common_info = CommonFrameInfo::from_mem(&buf[..]);
-        assert!(CommonFrameInfo::size_words() + 1 <= buf.len());
-        assert!(matches!(
-            common_info.frame_type,
-            StackFrameType::Application
-        ));
-        let sz_words_header = CommonFrameInfo::size_words();
-        let num_args = &buf[sz_words_header];
-        let num_bitmaps = num_args.div_ceil(PtrBitMap::BITS);
-
-        let bitmaps_end = sz_words_header + 1 + num_bitmaps;
-        assert!(bitmaps_end <= buf.len());
-        let bitmaps_raw = &buf[sz_words_header + 1..bitmaps_end];
-        // notes
-        // - `PtrBitMap` is `#[repr(transparent)]` over `usize`, so:
-        //   `&'info [usize]` has identical layout and alignment as `&'info [PtrBitMap]`
-        let ptr_bitmaps = unsafe {
-            std::slice::from_raw_parts(bitmaps_raw.as_ptr().cast::<PtrBitMap>(), num_bitmaps)
-        };
-
-        Self {
-            common_info,
-            num_args,
-            ptr_bitmaps,
-        }
+        Self::from_common(CommonFrameInfo::from_mem(buf))
     }
     pub unsafe fn from_raw_ptr(ptr: NonNull<usize>) -> Self {
-        let sz_common = CommonFrameInfo::size_words();
-        let num_args = unsafe { &*ptr.add(sz_common).as_ptr() };
-        let num_bitmaps = num_args.div_ceil(PtrBitMap::BITS);
-        let total_words = sz_common + 1 + num_bitmaps;
-        let buf = unsafe { std::slice::from_raw_parts(ptr.as_ptr(), total_words) };
-        Self::from_mem(buf)
+        Self::from_common(unsafe { CommonFrameInfo::from_raw_ptr(ptr) })
     }
     pub fn common_info(&self) -> &CommonFrameInfo<'info> {
         &self.common_info
     }
     pub fn get_num_args(&self) -> usize {
-        *self.num_args
+        self.common_info.num_payload_words()
     }
     pub fn bitmap_idx_is_ptr(&self, idx: usize) -> bool {
-        debug_assert!(idx < *self.num_args);
-        let word_idx = idx / PtrBitMap::BITS;
-        let bit_idx = idx % PtrBitMap::BITS;
-        self.ptr_bitmaps[word_idx].is_ptr(bit_idx)
+        self.common_info.bitmap_idx_is_ptr(idx)
     }
     pub fn num_bitmaps(&self) -> usize {
-        self.ptr_bitmaps.len()
+        self.common_info.num_bitmaps()
     }
     pub fn size_words(&self) -> usize {
-        // 1 for `num_args` field
-        CommonFrameInfo::size_words() + 1 + self.ptr_bitmaps.len()
+        self.common_info.size_words()
+    }
+    // non-public:
+    fn from_common(common_info: CommonFrameInfo<'info>) -> Self {
+        debug_assert_eq!(common_info.frame_type(), StackFrameType::Application);
+        Self { common_info }
     }
 }
 
@@ -610,52 +602,36 @@ impl<'stack, 'info> UpdateFrame<'stack, 'info> {
 }
 
 /// layout:
-///   [0..2] : common frame info: [usize; 2]
-///   [2]    : ptr_bitmap: PtrBitMap (1-bit field for the thunk pointer payload)
+///   [0..4] : CommonFrameInfo (where num_payload_words = 1 for the thunk pointer)
 pub(crate) struct UpdateInfo<'info> {
     common_info: CommonFrameInfo<'info>,
-
-    // single bitmap word (1 bit field for the thunk pointer payload)
-    ptr_bitmap: &'info PtrBitMap,
 }
 
 impl<'info> UpdateInfo<'info> {
     pub fn from_mem(buf: &'info [usize]) -> Self {
-        let sz_words_header = CommonFrameInfo::size_words();
-        let total_words = sz_words_header + 1;
-        assert!(total_words <= buf.len());
-        let common_info = CommonFrameInfo::from_mem(&buf[..]);
-        assert!(matches!(common_info.frame_type, StackFrameType::Update));
-
-        // notes
-        // - `PtrBitMap` is `#[repr(transparent)]` over `usize`, so:
-        //   `&'info usize` has identical layout and alignment as `&'info PtrBitMap`
-        let ptr_bitmap = unsafe { &*(&buf[sz_words_header] as *const usize).cast::<PtrBitMap>() };
-        debug_assert!(ptr_bitmap.is_ptr(0));
-
-        Self {
-            common_info,
-            ptr_bitmap,
-        }
+        Self::from_common(CommonFrameInfo::from_mem(buf))
     }
     pub unsafe fn from_raw_ptr(ptr: NonNull<usize>) -> Self {
-        let total_words = CommonFrameInfo::size_words() + 1;
-        let buf = unsafe { std::slice::from_raw_parts(ptr.as_ptr(), total_words) };
-        Self::from_mem(buf)
+        Self::from_common(unsafe { CommonFrameInfo::from_raw_ptr(ptr) })
     }
     pub fn common_info(&self) -> &CommonFrameInfo<'info> {
         &self.common_info
     }
     pub fn bitmap_idx_is_ptr(&self, idx: usize) -> bool {
-        debug_assert!(idx == 0);
-        self.ptr_bitmap.is_ptr(idx)
+        self.common_info.bitmap_idx_is_ptr(idx)
     }
     pub fn num_bitmaps(&self) -> usize {
-        1
+        self.common_info.num_bitmaps()
     }
     pub fn size_words(&self) -> usize {
-        // 1 for `ptr_bitmap` field
-        CommonFrameInfo::size_words() + 1
+        self.common_info.size_words()
+    }
+    // non-pub:
+    fn from_common(common_info: CommonFrameInfo<'info>) -> Self {
+        debug_assert_eq!(common_info.frame_type(), StackFrameType::Update);
+        debug_assert_eq!(common_info.num_payload_words(), 1);
+        debug_assert!(common_info.bitmap_idx_is_ptr(0));
+        Self { common_info }
     }
 }
 
@@ -684,32 +660,32 @@ impl<'info> EndFrame<'info> {
 }
 
 /// layout:
-///   [0..2] : common frame info: [usize; 2]
+///   [0..3] : CommonFrameInfo (where num_payload_words = 0)
 pub(crate) struct EndInfo<'info> {
     common_info: CommonFrameInfo<'info>,
 }
 
 impl<'info> EndInfo<'info> {
     pub fn from_mem(buf: &'info [usize]) -> Self {
-        let total_words = CommonFrameInfo::size_words();
-        assert!(total_words <= buf.len());
-        let common_info = CommonFrameInfo::from_mem(&buf[..]);
-        assert!(matches!(common_info.frame_type, StackFrameType::End));
-        Self { common_info }
+        Self::from_common(CommonFrameInfo::from_mem(buf))
     }
     pub unsafe fn from_raw_ptr(ptr: NonNull<usize>) -> Self {
-        let total_words = CommonFrameInfo::size_words();
-        let buf = unsafe { std::slice::from_raw_parts(ptr.as_ptr(), total_words) };
-        Self::from_mem(buf)
+        Self::from_common(unsafe { CommonFrameInfo::from_raw_ptr(ptr) })
     }
     pub fn common_info(&self) -> &CommonFrameInfo<'info> {
         &self.common_info
     }
     pub fn num_bitmaps(&self) -> usize {
-        0
+        self.common_info.num_bitmaps()
     }
     pub fn size_words(&self) -> usize {
-        CommonFrameInfo::size_words()
+        self.common_info.size_words()
+    }
+    // non-pub:
+    fn from_common(common_info: CommonFrameInfo<'info>) -> Self {
+        debug_assert_eq!(common_info.frame_type(), StackFrameType::End);
+        debug_assert_eq!(common_info.num_payload_words(), 0);
+        Self { common_info }
     }
 }
 
