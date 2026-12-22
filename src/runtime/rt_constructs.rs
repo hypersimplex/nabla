@@ -59,6 +59,15 @@ impl Stack {
         assert!(new_sp <= SZ_WORDS_STACK as isize, "stack underflow");
         self.sp = new_sp;
     }
+    /// keeps the top `keep` words and drops `drop` words directly beneath (logically) them
+    pub fn slide(&mut self, keep: usize, drop: usize) {
+        assert!(keep + drop <= self.len(), "stack underflow");
+        let start = self.sp as usize;
+        // handles overlapping ranges of src and dest
+        self.mem.copy_within(start..start + keep, start + drop);
+        // stack grows downward, so sliding shrinks the stack upward
+        self.sp += drop as isize;
+    }
     pub fn get_offset_to_sp(&self, offset: isize) -> usize {
         let idx = self.sp + offset;
         assert!(idx >= 0 && idx < SZ_WORDS_STACK as isize);
@@ -277,7 +286,7 @@ pub(crate) struct CommonFrameInfo<'a> {
     ptr_bitmaps: &'a [PtrBitMap],
 }
 
-const FRAME_INFO_HEADER_WORDS: usize = 1;
+pub(crate) const FRAME_INFO_HEADER_WORDS: usize = 1;
 
 impl<'a> CommonFrameInfo<'a> {
     pub fn from_mem(buf: &'a [usize]) -> Self {
@@ -747,7 +756,7 @@ impl<'info> EndInfo<'info> {
 
 /// this is kept in the heap
 #[repr(C)]
-struct Closure {
+pub(crate) struct Closure {
     // pointer to its metadata / layout info located in a static memory region
     info: NonNull<InfoTable>,
 
@@ -796,6 +805,12 @@ impl Closure {
             .cast::<usize>();
 
         unsafe { ptr_payload_start.add(idx).as_ptr().cast::<u8>() }
+    }
+    pub unsafe fn read_payload_word(this: NonNull<Self>, idx: usize) -> usize {
+        unsafe { *Self::get_payload_field_addr(this, idx).cast::<usize>() }
+    }
+    pub unsafe fn write_payload_word(this: NonNull<Self>, idx: usize, val: usize) {
+        unsafe { *Self::get_payload_field_addr(this, idx).cast::<usize>() = val }
     }
 }
 
