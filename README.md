@@ -4,11 +4,10 @@
 
 <h1 align="center">$\nabla$</h1>
 
-Experimenting with lazy functional language implementation from first principles, with inspiration from Miranda, Haskell, Rust; study and applications/re-implementations from various literatures from SPJ ([1,2,3]), Wolfe ([4]), and Banerjee ([5]).
-A secondary goal would be to make it usable as an embeddable & sandboxed language in Rust, for use in other future projects (such as game engine scripting, etc.)
+Experimenting with lazy functional language from first principles, with inspiration from Miranda, Haskell, Rust. End-goal: usable as an embeddable sanboxed functional language with useful capabilities for use in other Rust projects.
 
 Planned features & non-features:
-- simple forward sequenced compile pipeline for now (I'm amazed by Rust's pull/query-based system lol)
+- simple forward sequenced compile pipeline for now
 - not optimizing for efficient compilation for now (yes, I'm abusing `clone` for now)
 - no support for type classes for now (note: eventually will need this)
 - no support for polymorphic recursion
@@ -26,11 +25,12 @@ Planned features & non-features:
 - STG IR: [some notes on operational semantics](http://github.com/hypersimplex/notes_stg/blob/main/notebook.pdf), [notes on design of STG runtime for this project](http://github.com/hypersimplex/nabla/blob/main/doc/stg.pdf)
 - code generation
   - instructions for VM (focus on ease of debugging and instrumentation)
-  - native instruction code gen for some parts of the program (eg: convert to CFG and generate via Cranelift, or code gen via custom dialect lowering in Pliron/MLIR framework)
+  - todo: native code gen for partial parts of the program (eg: convert to CFG and code gen via Cranelift, or optimize with a custom dialect and then codegen using Pliron/MLIR)
 - runtime support
-  - VM implementation in Rust
-  - hybrid: VM + native instructions (future work)
+  - VM implementation for now
+- builtin utilities for sanboxed/embedded use cases
 - fuzz/shrinkage testing using different source inputs using quickcheck/proptest
+- add support for modules
 
 ## Sample Snippets
 
@@ -89,7 +89,7 @@ makeAdder base =
   in adder
 ```
 
-## References
+## References used for experimentation and learning in this project
 
 [1] Peyton Jones, S. L. (1987). The implementation of functional programming languages. Prentice Hall International (UK) Ltd.
 
