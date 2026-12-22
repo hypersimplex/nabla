@@ -172,7 +172,7 @@ pub(crate) struct InfoTable {
     // number of total words in the payload region of the closure
     num_payload_words: u64,
     //
-    // ceil(`num_payload_words` / sizeof(word)) bitmap words immediately follow `num_payload_words`
+    // ceil(`num_payload_words` / PtrBitMap::BITS) bitmap words immediately follow `num_payload_words`
     // where each bit in the bitmap indicates:
     //   0 : not a pointer
     //   1 : is a pointer
@@ -181,17 +181,15 @@ pub(crate) struct InfoTable {
 
 impl InfoTable {
     pub fn num_bitmaps(&self) -> usize {
-        (self.num_payload_words as usize).div_ceil(std::mem::size_of::<PtrBitMap>())
+        (self.num_payload_words as usize).div_ceil(PtrBitMap::BITS)
     }
     pub fn bitmap_idx_is_ptr(this: NonNull<InfoTable>, idx: usize) -> bool {
-        let bitmap_index = idx / std::mem::size_of::<PtrBitMap>();
-        let addr_self = this.addr().get();
-        let addr_bitmaps_start = addr_self + std::mem::size_of::<InfoTable>();
-        let ptr_bitmap_start: NonNull<PtrBitMap> = this
-            .with_addr(std::num::NonZero::new(addr_bitmaps_start).unwrap())
-            .cast::<PtrBitMap>();
-        let ptr_target_bitmap = unsafe { ptr_bitmap_start.add(bitmap_index) };
-        unsafe { ptr_target_bitmap.as_ref() }.is_ptr(idx)
+        debug_assert!(idx < unsafe { this.as_ref().payload_count() });
+        let word_idx = idx / PtrBitMap::BITS;
+        let bit_idx = idx % PtrBitMap::BITS;
+        let bitmaps_start = unsafe { this.add(1).cast::<PtrBitMap>() };
+        let target_bitmap = unsafe { bitmaps_start.add(word_idx).as_ref() };
+        target_bitmap.is_ptr(bit_idx)
     }
     /// meant to be used by the runtime GC to copy closure
     pub fn payload_sz_bytes(&self) -> usize {
