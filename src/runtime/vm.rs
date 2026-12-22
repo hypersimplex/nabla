@@ -10,7 +10,7 @@ pub(crate) fn run(code_region: &Vec<usize>, static_mem_region: &Vec<usize>) {
 
     // 64 MiB
     // [todo] siwtch to use `Closure` from rt_constructs.rs; NodeInfo is just to compile for now
-    let mut heap = ManagedHeap(GC::<NodeInfo>::new(1usize << 26));
+    let mut heap = GC::<NodeInfo>::new(1usize << 26);
 
     let mut regs = Registers::new();
 

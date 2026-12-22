@@ -21,7 +21,6 @@
 //!   of arity checking when calling function/closure
 #![expect(dead_code, reason = "WIP STG runtime constructs")]
 
-use std::alloc::Allocator;
 use std::ptr::NonNull;
 
 use crate::runtime::gc;
@@ -84,6 +83,37 @@ impl Stack {
         let start = self.sp as usize;
         f(&mut self.mem[start..start + n_words]);
     }
+    /// Walks stacked frames starting at `sp` (which must point to a valid stack
+    /// frame at GC safepoints) and emits every live heap-pointer slot address.
+    pub unsafe fn visit_frame_ptr_roots(&mut self, visit: impl FnMut(*mut usize)) {
+        unsafe {
+            visit_stack_slice_ptr_roots(self.top_slice_mut(), visit);
+        }
+    }
+}
+
+/// walk a downward-growing stack slice starting at `sp` (which points to a
+/// valid stack frame) and emits every live heap-pointer slot address until
+/// `StackFrameType::End`
+pub(crate) unsafe fn visit_stack_slice_ptr_roots(
+    mut cursor: &mut [usize],
+    mut visit: impl FnMut(*mut usize),
+) {
+    while !cursor.is_empty() {
+        let info_ptr = NonNull::new(cursor[0] as *mut usize).unwrap();
+        let common_info = unsafe { CommonFrameInfo::from_raw_ptr(info_ptr) };
+        let frame_words = FRAME_INFO_HEADER_WORDS + common_info.num_payload_words();
+
+        let (frame_slice, next_cursor) = cursor.split_at_mut(frame_words);
+        unsafe {
+            common_info.visit_ptr_slots(&mut frame_slice[FRAME_INFO_HEADER_WORDS..], &mut visit)
+        };
+
+        if common_info.frame_type() == StackFrameType::End {
+            break;
+        }
+        cursor = next_cursor;
+    }
 }
 
 /// [todo]
@@ -104,11 +134,6 @@ impl Registers {
         }
     }
 }
-
-/// managed memory region
-pub(crate) struct ManagedHeap<MemManager>(pub MemManager)
-where
-    MemManager: Allocator + gc::CopyingGarbageCollector;
 
 /// long-lived / static memory region
 pub(crate) struct MemStatic(pub Vec<u8>);
@@ -183,6 +208,30 @@ impl PtrBitMap {
 
     pub fn slice_from_words(words: &[usize]) -> &[Self] {
         unsafe { std::slice::from_raw_parts(words.as_ptr().cast::<Self>(), words.len()) }
+    }
+    /// provide the `visit` function with all addresses of pointer slots
+    /// in `slots` region based on pointer bitmaps where the `slots` region
+    /// is intended to be part of the stack frame payload region that is
+    /// associated with the pointer bitmaps
+    pub unsafe fn visit_ptr_slots(
+        bitmaps: &[Self],
+        slots: &mut [usize],
+        mut visit: impl FnMut(*mut usize),
+    ) {
+        let num_slots = slots.len();
+        let base_ptr = slots.as_mut_ptr();
+        for (word_idx, bitmap) in bitmaps.iter().enumerate() {
+            let mut bits = bitmap.bitmap;
+            let base_slot = word_idx * Self::BITS;
+            while bits != 0 {
+                // get the least significant bit position that is set to 1
+                let slot_idx = base_slot + bits.trailing_zeros() as usize;
+                debug_assert!(slot_idx < num_slots);
+                visit(unsafe { base_ptr.add(slot_idx) });
+                // mask out the least significant bit that is set to 1
+                bits &= bits - 1;
+            }
+        }
     }
     pub fn is_ptr(&self, idx: usize) -> bool {
         debug_assert!(idx < Self::BITS);
@@ -274,6 +323,13 @@ impl<'a> CommonFrameInfo<'a> {
     }
     pub fn num_bitmaps(&self) -> usize {
         self.ptr_bitmaps.len()
+    }
+    /// used for collecting root pointers for GC
+    ///
+    /// note: user is expected to provide correct payload region of the frame
+    pub unsafe fn visit_ptr_slots(&self, payload: &mut [usize], visit: impl FnMut(*mut usize)) {
+        debug_assert_eq!(payload.len(), self.header.num_payload_words);
+        unsafe { PtrBitMap::visit_ptr_slots(self.ptr_bitmaps, payload, visit) };
     }
     pub fn bitmap_idx_is_ptr(&self, idx: usize) -> bool {
         debug_assert!(idx < self.header.num_payload_words);

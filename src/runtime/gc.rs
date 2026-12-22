@@ -429,7 +429,7 @@ unsafe impl<TyObj: ManagedObj, A: Allocator> Allocator for GC<TyObj, A> {
 }
 
 // define a trait for future specialization of different copying GCs
-#[expect(dead_code, reason = "WIP GC trait used by rt_constructs::ManagedHeap")]
+#[expect(dead_code, reason = "WIP trait for future GC specialization")]
 pub(crate) trait CopyingGarbageCollector: Allocator {
     unsafe fn add_root_ptr<T>(&mut self, pointer_field: *mut *mut T);
     fn clear_roots(&mut self);
