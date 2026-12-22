@@ -851,7 +851,112 @@ impl gc::ManagedObj for Closure {
 #[repr(usize)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ByteCode {
-    // --
+    // stack, environment & register moves --->>
+
+    // compile-time immediate operand: [val: i64] (inline 64-bit word in code_region)
+    PushIntImm,
+    // compile-time immediate operand: [val: f64] (inline 64-bit word in code_region)
+    PushFloatImm,
+    // compile-time immediate operand: [addr: usize]
+    // eg: nullary Cons, constant applicative form
+    PushGlobal,
+
+    // compile-time immediate operand: [sp_offset: usize]
+    // copy word at `sp[sp_offset]` onto top of stack
+    PushLocal,
+    // compile-time immediate operand: [field_idx: usize]
+    // push `payload[field_idx]` of closure in `regs.ptr`
+    PushClosureField,
+    // push fields of `Cons` in `regs.ptr` right-to-left (`field_0` at `sp[0]`)
+    UnpackCons,
+
+    // registers -> stack
+    // push closure address from `regs.ptr` onto the stack
+    PushRegPtr,
+    // push unboxed Int64# from `regs.prim_i64` onto the stack
+    PushRegInt,
+    // push unboxed Float64# from `regs.prim_f64` onto the stack
+    PushRegFloat,
+
+    // stack -> registers
+    PopRegPtr,
+    PopRegInt,
+    PopRegFloat,
+
+    // compile-time immediate operand: [n: usize]
+    PopN,
+    // compile-time immediate operands: [keep: usize, drop: usize]
+    // keep top `keep` words and drop `drop` older words beneath them (higher indices)
+    Slide,
+
+    // <<--- stack, environment & register moves
+
+    // heap & closure allocation --->>
+
+    // can be triggered by let expression or non-nullary constructor application
+    //
+    // compile-time immediate operand: [info_table_ptr: usize]
+    // identifying the info table for the closure
+    HeapAllocClosure,
+    // compile-time immediate operands: [closure_sp_offset: usize, field_idx: usize]
+    // pop value and write into `payload[field_idx]` of closure at `sp[closure_sp_offset]`
+    PopulateClosure,
+
+    // <<--- heap & closure allocation
+
+    // STG evaluation, application & returns --->>
+
+    // used when case expression is encountered
+    //
+    // compile-time immediate operand: [cont_info_ptr: usize]
+    PushContinuation,
+
+    // closure's code may:
+    // - follow Indirection / trap on Blackhole
+    // - create UpdateFrame when a thunk is encountered
+    // - return via ReturnAddr when WHNF value (Cons, Fun, PAP) is encountered
+    EnterClosure,
+
+    // function call / application
+    //
+    // using the eval / apply approach where we check at callsite the arity:
+    // - exact: enter function with exact arguments (no ApplicationFrame required)
+    // - over: create an ApplicationFrame in order to store excess arguments
+    // - under: dynamically create a partial application (PAP)
+    //
+    // arity is queried via info table of the closure (or in the dynamic payload for PAP)
+    //
+    // we store meta info about the excess arguments when a new ApplicationFrame is required;
+    // this is used by the garbage collector for memory management
+    // (bitmaps are stored in `ApplicationInfo`, referenced by `ApplicationFrame`)
+    //
+    // compile-time immediate operands: [n_args: usize, app_info_ptr: usize]
+    Apply,
+
+    // return WHNF closure address in `regs.ptr` (dispatches on top stack frame)
+    ReturnAddr,
+    // return unboxed primitive scalar in `regs.prim_i64` / `regs.prim_f64`
+    ReturnPrim,
+
+    // <<--- STG evaluation, application & returns
+
+    // control flow & traps --->>
+
+    // compile-time immediate operand: [target_pc: usize]
+    Jump,
+    // compile-time immediate operands: [imm_i64: i64, target_pc: usize]
+    // jump if `regs.prim_i64 == imm_i64`
+    BranchIfEqInt,
+    // compile-time immediate operands: [imm_f64_bits: f64, target_pc: usize]
+    // jump if `regs.prim_f64 == imm_f64`
+    BranchIfEqFloat,
+    // error trap
+    FailMatch,
+
+    // <<--- control flow & traps
+
+    // unboxed primops --->>
+
     // unboxed Int64# arithmetic
     Int64Add,
     Int64Sub,
@@ -865,7 +970,6 @@ pub(crate) enum ByteCode {
     Int64Gt,
     Int64Ge,
 
-    // --
     // unboxed Float64# arithmetic
     Float64Add,
     Float64Sub,
@@ -879,125 +983,22 @@ pub(crate) enum ByteCode {
     Float64Gt,
     Float64Ge,
 
-    // --
+    // unboxed numeric conversions
+    Float64FromInt64,
+    Int64FromFloat64,
+
+    // <<--- unboxed primops
+
+    // deferred (Bytes#) --->>
+
+    // compile-time immediate operands: [lit_id: usize]
+    PushBytes,
     // unboxed Bytes# comparisons (returns a static Bool ptr)
-    //
     // this needs an address and length info
     BytesEq,
     BytesLt,
     BytesLe,
     BytesGt,
     BytesGe,
-
-    // --
-    // unboxed numeric conversions
-    Float64FromInt64,
-    Int64FromFloat64,
-
-    // --
-    // control & traps
-
-    // compile-time immediate operand: [target_pc: usize]
-    Jump,
-
-    // compile-time immediate operands: [target_pc: usize]
-    // pop static Bool ptr; jump if Bool.False
-    JumpIfFalse,
-
-    // error trap
-    FailMatch,
-
-    // --
-    // STG evaluation & continuations
-
-    // used when case expression is encountered
-    //
-    // compile-time immediate operands: [cont_id: usize, n_scrut: usize]
-    // - cont_id: index into static ContInfo (return vector & saved alt-local layout)
-    // - n_scrut: count of top stack locals preserved above the new frame for scrutinee eval
-    //
-    // [todo]: continuation info structure
-    PushContinuation,
-
-    // closure's code may:
-    // - create UpdateFrame when a thunk is encountered
-    // - returns when WHNF value is encountered such as Cons and PAP/function
-    //   when there is no application frame
-    EnterClosure,
-
-    // function call / application
-    //
-    // using the eval / apply approach where we check at callsite the arity
-    // check:
-    // - exact: enter function with exact arguments (no Application Frame required)
-    // - over: create a Application Frame in order to store excess arguments
-    // - under: dynamically create a partial application (PAP)
-    //
-    // arity is queried via info table of the closure (or in the dynamic payload
-    // for PAP)
-    //
-    // we store meta info about the excess arguments when new Application Frame
-    // is required; this is used by the garbage collector for memory management
-    //
-    // compile-time immediate operands: [n_args: usize, ptr_bitmap: [usize; w], args: [usize; n_args]]
-    //   w = ceil(n_args / usize::BITS);
-    // note: bitmaps are stored in `ApplicationInfo` (referenced by `ApplicationFrame`)
-    Apply,
-
-    // return closure address
-    //
-    // store the address into a designated register
-    ReturnAddr,
-
-    // return unboxed primitive scalar
-    //
-    // store the primitive value into a designated register
-    ReturnPrim,
-
-    // --
-    // heap & closures (note: PAP is created dynamically inside EnterClosure)
-
-    // can be triggered by let expression
-    //
-    // compile-time immediate operands: [info_id: usize]
-    // identifying the info table for the closure
-    HeapAllocClosure,
-
-    // compile-time immediate operands: [slot: usize]
-    PopulateClosure,
-
-    // push fields of top Cons onto active window of the current frame that contains locals/temporaries
-    UnpackCons,
-
-    // --
-    // locals & constants
-
-    // compile-time immediate operand: [val: i64] (inline 64-bit word in code_region)
-    PushIntImm,
-
-    // compile-time immediate operand: [val: f64] (inline 64-bit word in code_region)
-    PushFloatImm,
-
-    // compile-time immediate operands: [lit_id: usize]
-    PushBytes,
-
-    // compile-time immediate operands: [glob_id: usize]
-    // eg: nullary Cons, constant applicative form
-    PushGlobal,
-
-    // compile-time immediate operands: [slot: usize]
-    // copy from a relative offset to the current frame to the top of the stack
-    PushLocal,
-
-    // --
-    // registers -> stack
-
-    // push closure address from `regs.ptr` onto the stack
-    PushRegPtr,
-
-    // push unboxed Int64# from `regs.prim_i64` onto the stack
-    PushRegInt,
-
-    // push unboxed Float64# from `regs.prim_f64` onto the stack
-    PushRegFloat,
+    // <<--- deferred (Bytes#)
 }
