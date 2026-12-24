@@ -821,6 +821,16 @@ impl CommonClosureHeader {
     }
 }
 
+/// header layout shared by different types of closure info tables
+///
+/// fields:
+///   CommonClosureHeader
+///   PtrBitMap[w], where w = ceil(num_payload_words / PtrBitMap::BITS)
+pub(crate) struct CommonClosureInfo<'a> {
+    header: &'a CommonClosureHeader,
+    ptr_bitmaps: &'a [PtrBitMap],
+}
+
 /// specialization of info tables for different closure types --->>
 
 /// [todo]
