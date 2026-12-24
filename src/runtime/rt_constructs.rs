@@ -413,13 +413,36 @@ impl<'a> ContinuationInfo<'a> {
     }
 }
 
-#[repr(u64)]
-enum TyClosure {
-    Fun,         // function expecting arguments
+#[repr(usize)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub(crate) enum TyClosure {
+    Fun = 0,     // function expecting arguments
     Unevaluated, // updatable closure / thunk
     PAP,         // function that is unsaturated with arguments than it is expected (in WHNF)
     Cons,        // data constructor (in WHNF)
     Blackhole,   // indicates an updatable closure is currently being evaluated
+    Indirection, // used for updating a thunk to point to the evaluated result
+}
+
+impl<'a> TryFrom<&'a usize> for TyClosure {
+    type Error = ();
+    fn try_from(v: &'a usize) -> Result<Self, Self::Error> {
+        const FUN: usize = TyClosure::Fun as usize;
+        const UNEVALUATED: usize = TyClosure::Unevaluated as usize;
+        const PAP: usize = TyClosure::PAP as usize;
+        const CONS: usize = TyClosure::Cons as usize;
+        const BLACKHOLE: usize = TyClosure::Blackhole as usize;
+        const INDIRECTION: usize = TyClosure::Indirection as usize;
+        match *v {
+            FUN => Ok(Self::Fun),
+            UNEVALUATED => Ok(Self::Unevaluated),
+            PAP => Ok(Self::PAP),
+            CONS => Ok(Self::Cons),
+            BLACKHOLE => Ok(Self::Blackhole),
+            INDIRECTION => Ok(Self::Indirection),
+            _ => Err(()),
+        }
+    }
 }
 
 /// reference to the memory region storing byte code of the closure
