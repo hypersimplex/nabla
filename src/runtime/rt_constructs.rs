@@ -831,6 +831,66 @@ pub(crate) struct CommonClosureInfo<'a> {
     ptr_bitmaps: &'a [PtrBitMap],
 }
 
+impl<'a> CommonClosureInfo<'a> {
+    pub fn from_mem(buf: &'a [usize]) -> Self {
+        debug_assert!(buf.len() >= CommonClosureHeader::WORDS);
+        debug_assert!(TyClosure::try_from(&buf[0]).is_ok());
+        let header = unsafe { &*buf.as_ptr().cast::<CommonClosureHeader>() };
+        let num_bitmaps = header.num_payload_words.div_ceil(PtrBitMap::BITS);
+        let bitmaps_raw =
+            &buf[CommonClosureHeader::WORDS..CommonClosureHeader::WORDS + num_bitmaps];
+        let ptr_bitmaps = PtrBitMap::slice_from_words(bitmaps_raw);
+        Self {
+            header,
+            ptr_bitmaps,
+        }
+    }
+    pub unsafe fn from_raw_ptr(ptr: NonNull<usize>) -> Self {
+        let header = unsafe { CommonClosureHeader::from_raw_ptr(ptr) };
+        let num_bitmaps = header.num_payload_words.div_ceil(PtrBitMap::BITS);
+        let bitmaps_ptr = unsafe {
+            ptr.add(CommonClosureHeader::WORDS)
+                .as_ptr()
+                .cast::<PtrBitMap>()
+        };
+        let ptr_bitmaps = unsafe { std::slice::from_raw_parts(bitmaps_ptr, num_bitmaps) };
+        Self {
+            header,
+            ptr_bitmaps,
+        }
+    }
+    pub unsafe fn closure_type_from_raw_ptr(ptr: NonNull<usize>) -> TyClosure {
+        unsafe { CommonClosureHeader::from_raw_ptr(ptr).closure_type }
+    }
+    pub unsafe fn num_payload_words_from_raw_ptr(ptr: NonNull<usize>) -> usize {
+        unsafe { CommonClosureHeader::from_raw_ptr(ptr).num_payload_words }
+    }
+    pub fn closure_type(&self) -> TyClosure {
+        self.header.closure_type
+    }
+    pub fn entry_code_pc(&self) -> usize {
+        self.header.entry_code_pc
+    }
+    pub fn num_payload_words(&self) -> usize {
+        self.header.num_payload_words
+    }
+    pub fn payload_sz_bytes(&self) -> usize {
+        self.header.num_payload_words * std::mem::size_of::<usize>()
+    }
+    pub fn num_bitmaps(&self) -> usize {
+        self.ptr_bitmaps.len()
+    }
+    pub fn bitmap_idx_is_ptr(&self, idx: usize) -> bool {
+        debug_assert!(idx < self.header.num_payload_words);
+        let word_idx = idx / PtrBitMap::BITS;
+        let bit_idx = idx % PtrBitMap::BITS;
+        self.ptr_bitmaps[word_idx].is_ptr(bit_idx)
+    }
+    pub fn size_words(&self) -> usize {
+        CommonClosureHeader::WORDS + self.ptr_bitmaps.len()
+    }
+}
+
 /// specialization of info tables for different closure types --->>
 
 /// [todo]
