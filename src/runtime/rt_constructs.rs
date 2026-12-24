@@ -722,6 +722,13 @@ impl<'info> EndFrame<'info> {
     }
 }
 
+// placeholder non-zero entry_code_addr for now (interpreter mode)
+const DUMMY_ENTRY_CODE: usize = 1;
+
+// sentinil frame with 0 payload words
+static END_INFO_TABLE: [usize; CommonFrameHeader::WORDS] =
+    [StackFrameType::End as usize, DUMMY_ENTRY_CODE, 0];
+
 /// layout:
 ///   [0..3] : CommonFrameInfo (where num_payload_words = 0)
 pub(crate) struct EndInfo<'info> {
@@ -729,6 +736,9 @@ pub(crate) struct EndInfo<'info> {
 }
 
 impl<'info> EndInfo<'info> {
+    pub fn static_addr() -> NonNull<usize> {
+        NonNull::from(&END_INFO_TABLE).cast::<usize>()
+    }
     pub fn from_mem(buf: &'info [usize]) -> Self {
         Self::from_common(CommonFrameInfo::from_mem(buf))
     }
@@ -751,6 +761,40 @@ impl<'info> EndInfo<'info> {
         Self { common_info }
     }
 }
+
+/// specialization of info tables for different closure types --->>
+
+/// [todo]
+pub(crate) struct FunInfo<'a> {
+    reserved: &'a (),
+}
+
+/// [todo]
+pub(crate) struct ThunkInfo<'a> {
+    reserved: &'a (),
+}
+
+/// [todo]
+pub(crate) struct ConsInfo<'a> {
+    reserved: &'a (),
+}
+
+/// [todo] require a info table that can be static lifetime
+pub(crate) struct IndirectionInfo<'a> {
+    reserved: &'a (),
+}
+
+/// [todo]
+pub(crate) struct PAPInfo<'a> {
+    reserved: &'a (),
+}
+
+/// [todo]
+pub(crate) struct BlackholeInfo<'a> {
+    reserved: &'a (),
+}
+
+/// <<--- info tables for different closure types
 
 /// this is kept in the heap
 #[repr(C)]
@@ -845,7 +889,8 @@ impl gc::ManagedObj for Closure {
 /// dynamic runtime values are expected to be accessed via the stack/registers
 /// at runtime
 ///
-/// using usize for simplicity
+/// using usize for simplicity for now
+/// [todo] encode op and some operands together in a word
 #[repr(usize)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ByteCode {

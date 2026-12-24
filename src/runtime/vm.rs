@@ -6,9 +6,24 @@ use std::ptr::{self, NonNull};
 #[expect(dead_code, reason = "WIP VM entry point not yet wired into pipeline")]
 #[expect(unused_variables, unused_mut, reason = "WIP VM interpreter loop")]
 pub(crate) fn run(code_region: &Vec<usize>, static_mem_region: &Vec<usize>) {
+    // [todo] trigger GC recycle only at safe points of the program;
+    // these are points where stack frames are in a consistent state for
+    // scanning the roots for recycling; also return register needs to be
+    // scanned for root since it can contain an address to a closure
+    //
+    // points for GC when one of the following is encountered:
+    // - enter closure op
+    // - return op
+    // - application op
+
     let mut stack = Stack::new();
 
-    // 64 MiB
+    // setup: populate the stack with a sentinel EndFrame
+    stack.push_frame(FRAME_INFO_HEADER_WORDS, |frame| {
+        frame[0] = EndInfo::static_addr().addr().get();
+    });
+
+    // testing with 64 MiB
     // [todo] siwtch to use `Closure` from rt_constructs.rs; NodeInfo is just to compile for now
     let mut heap = GC::<NodeInfo>::new(1usize << 26);
 
@@ -17,9 +32,9 @@ pub(crate) fn run(code_region: &Vec<usize>, static_mem_region: &Vec<usize>) {
     let mut pc = 0;
     // interpreter loop
     loop {
-        // [wip]
         let code = &code_region[pc];
 
+        // [todo] add checks
         let byte_code: &ByteCode = unsafe { &*ptr::from_ref(code).cast::<ByteCode>() };
 
         use ByteCode::*;

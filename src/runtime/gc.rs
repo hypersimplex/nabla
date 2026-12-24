@@ -13,6 +13,7 @@
 //!   `recycle`
 //!
 //! notes/todos:
+//! - trigger GC recycle only at safe points of the program (design runtime for this)
 //! - currently not thread-safe
 //! - needs to be further changed for low-impedance integration with the STG runtime
 //!   - [TODO] change to scan over bitmap words for detecting which parts of payload are pointers
