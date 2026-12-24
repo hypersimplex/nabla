@@ -785,6 +785,28 @@ impl<'info> EndInfo<'info> {
     }
 }
 
+/// shared structure by closure info tables, to enable uniform layout
+/// for the runtime
+///
+/// this is meant to be used as a view of the underlying memory
+#[repr(C)]
+struct CommonClosureHeader {
+    closure_type: TyClosure,
+
+    // notes:
+    // - interpreter mode:
+    //   - this indexes into `code_region` for Fun saturated body, Thunk body
+    //   - 0/unused for: Cons, PAP, Blackhole, Indirection (VM does the
+    //     dispatch by `closure_type`)
+    // - native mode: need to have entry code pointers for all closure types
+    entry_code_pc: usize,
+
+    // number of payload words immediately following the `Closure` header
+    //
+    // for PAP: ignore this field; the payload length is stored in the closure
+    num_payload_words: usize,
+}
+
 /// specialization of info tables for different closure types --->>
 
 /// [todo]
