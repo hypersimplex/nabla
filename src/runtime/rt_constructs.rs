@@ -807,6 +807,20 @@ struct CommonClosureHeader {
     num_payload_words: usize,
 }
 
+const _: () = assert!(
+    std::mem::size_of::<CommonClosureHeader>() == 3 * std::mem::size_of::<usize>()
+        && std::mem::align_of::<CommonClosureHeader>() == std::mem::align_of::<usize>()
+);
+
+impl CommonClosureHeader {
+    const WORDS: usize = std::mem::size_of::<Self>() / std::mem::size_of::<usize>();
+
+    unsafe fn from_raw_ptr<'a>(ptr: NonNull<usize>) -> &'a Self {
+        debug_assert!(TyClosure::try_from(unsafe { &*ptr.as_ptr() }).is_ok());
+        unsafe { &*ptr.cast::<Self>().as_ptr() }
+    }
+}
+
 /// specialization of info tables for different closure types --->>
 
 /// [todo]
