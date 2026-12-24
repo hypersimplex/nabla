@@ -205,9 +205,9 @@ pub(crate) fn run(code_region: &Vec<usize>, static_mem_region: &Vec<usize>) {
                 regs.prim_i64 = -a;
                 pc += 1;
             }
+            // todo: return static Bool closure ptr in regs.ptr instead of 0/1 in regs.prim_i64
             Int64Eq => {
                 let (a, b) = pop_two_i64(&mut stack);
-                // todo: use a shared static lifetime Bool structure instead
                 regs.prim_i64 = if a == b { 1 } else { 0 };
                 pc += 1;
             }
@@ -256,6 +256,7 @@ pub(crate) fn run(code_region: &Vec<usize>, static_mem_region: &Vec<usize>) {
                 regs.prim_f64 = -a;
                 pc += 1;
             }
+            // todo: return static Bool closure ptr in regs.ptr instead of 0/1 in regs.prim_i64
             Float64Eq => {
                 let (a, b) = pop_two_f64(&mut stack);
                 regs.prim_i64 = if a == b { 1 } else { 0 };

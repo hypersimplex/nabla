@@ -961,7 +961,7 @@ pub(crate) enum ByteCode {
     Int64Mul,
     Int64Div,
     Int64Neg,
-    // unboxed comparisons (returns a static Bool ptr)
+    // unboxed comparisons (returns static Bool closure ptr in regs.ptr)
     Int64Eq,
     Int64Lt,
     Int64Le,
@@ -974,7 +974,7 @@ pub(crate) enum ByteCode {
     Float64Mul,
     Float64Div,
     Float64Neg,
-    // unboxed comparisons (returns a static Bool ptr)
+    // unboxed comparisons (returns static Bool closure ptr in regs.ptr)
     Float64Eq,
     Float64Lt,
     Float64Le,
@@ -991,7 +991,7 @@ pub(crate) enum ByteCode {
 
     // compile-time immediate operands: [lit_id: usize]
     PushBytes,
-    // unboxed Bytes# comparisons (returns a static Bool ptr)
+    // unboxed Bytes# comparisons (returns static Bool closure ptr in regs.ptr)
     // this needs an address and length info
     BytesEq,
     BytesLt,
