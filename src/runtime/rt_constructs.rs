@@ -1011,13 +1011,49 @@ impl<'a> ThunkInfo<'a> {
     }
 }
 
+/// layout:
+///   CommonClosureInfo (where bitmaps are used to describe pointer vs. non-
+///                      pointer of constructor fields)
+///   con_tag: usize (discriminant for constructor)
 pub(crate) struct ConsInfo<'a> {
-    reserved: &'a (),
+    common_info: CommonClosureInfo<'a>,
+    con_tag: &'a usize,
 }
 
-/// [todo] require a info table that can be static lifetime
-pub(crate) struct IndirectionInfo<'a> {
-    reserved: &'a (),
+impl<'a> ConsInfo<'a> {
+    pub fn from_mem(buf: &'a [usize]) -> Self {
+        let common_info = CommonClosureInfo::from_mem(buf);
+        debug_assert_eq!(common_info.closure_type(), TyClosure::Cons);
+        let con_tag = &buf[common_info.size_words()];
+        Self {
+            common_info,
+            con_tag,
+        }
+    }
+    pub unsafe fn from_raw_ptr(ptr: NonNull<usize>) -> Self {
+        let common_info = unsafe { CommonClosureInfo::from_raw_ptr(ptr) };
+        debug_assert_eq!(common_info.closure_type(), TyClosure::Cons);
+        let con_tag = unsafe { ptr.add(common_info.size_words()).as_ref() };
+        Self {
+            common_info,
+            con_tag,
+        }
+    }
+    pub fn common_info(&self) -> &CommonClosureInfo<'a> {
+        &self.common_info
+    }
+    pub fn con_tag(&self) -> usize {
+        *self.con_tag
+    }
+    pub fn num_constructor_fields(&self) -> usize {
+        self.common_info.num_payload_words()
+    }
+    pub fn field_is_ptr(&self, idx: usize) -> bool {
+        self.common_info.bitmap_idx_is_ptr(idx)
+    }
+    pub fn size_words(&self) -> usize {
+        self.common_info.size_words() + 1
+    }
 }
 
 /// [todo]
