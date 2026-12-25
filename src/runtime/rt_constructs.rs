@@ -1073,9 +1073,18 @@ impl IndirectionInfo {
     }
 }
 
-/// [todo]
-pub(crate) struct BlackholeInfo<'a> {
-    reserved: &'a (),
+// partial application closure info table:
+// 0 placeholder payload words
+// since we will place the dynamic length in the heap space
+static PAP_INFO_TABLE: [usize; CommonClosureHeader::WORDS] =
+    [TyClosure::PAP as usize, DUMMY_ENTRY_CODE, 0];
+
+pub(crate) struct PAPInfo;
+
+impl PAPInfo {
+    pub fn static_addr() -> NonNull<usize> {
+        NonNull::from(&PAP_INFO_TABLE).cast::<usize>()
+    }
 }
 
 /// <<--- info tables for different closure types
