@@ -1176,3 +1176,31 @@ pub(crate) enum ByteCode {
     BytesGe,
     // <<--- deferred (Bytes#)
 }
+
+// notes: code region of Fun --->>
+//
+// access and setup capture free variables
+// emitted code in the body which may contain:
+// - let expression
+//   heap allocation & popluation of the closure payload
+// - constructor application (saturated)
+//   heap allocation & population in its payload
+// - case expression
+//   push continuation stack frames
+// - primitive op application
+// - alternatives
+//   jumps
+// setup stack local vars and arg slots and do tail transfer (one of):
+// - enter closure
+// - return primitive
+// - return closure address
+// - application with some args
+//
+// <<---
+
+// notes: code region of thunk:
+//
+// same as Fun, but does blackholing after acessing the capture free variables
+//
+// for tail transfer: pop locals and emit one of: Apply/ EnterClosure / ReturnAddr
+// depending on the expr in the body of the closure
