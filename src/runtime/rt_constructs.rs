@@ -256,7 +256,7 @@ impl PtrBitMap {
 ///
 /// the purpose of sharing is to enable a uniform layout for runtime GC
 #[repr(C)]
-struct CommonFrameHeader {
+struct FrameInfoCommonHeader {
     frame_type: StackFrameType,
     // [reserved/todo] meant to contain machine instructions instead of the VM
     // doing the interpretation; this is a placeholder for now and will not be
@@ -266,7 +266,7 @@ struct CommonFrameHeader {
     num_payload_words: usize,
 }
 
-impl CommonFrameHeader {
+impl FrameInfoCommonHeader {
     const WORDS: usize = std::mem::size_of::<Self>() / std::mem::size_of::<usize>();
 
     unsafe fn from_raw_ptr<'a>(ptr: NonNull<usize>) -> &'a Self {
@@ -277,15 +277,15 @@ impl CommonFrameHeader {
 }
 
 const _: () = assert!(
-    std::mem::size_of::<CommonFrameHeader>() == 3 * std::mem::size_of::<usize>()
-        && std::mem::align_of::<CommonFrameHeader>() == std::mem::align_of::<usize>()
+    std::mem::size_of::<FrameInfoCommonHeader>() == 3 * std::mem::size_of::<usize>()
+        && std::mem::align_of::<FrameInfoCommonHeader>() == std::mem::align_of::<usize>()
 );
 
 /// view shared by all frame info tables
-///   [0..3]     : CommonFrameHeader { frame_type, entry_code_addr, num_payload_words }
+///   [0..3]     : FrameInfoCommonHeader { frame_type, entry_code_addr, num_payload_words }
 ///   [3..3 + w] : PtrBitMap[w], where w = ceil(num_payload_words / PtrBitMap::BITS)
 pub(crate) struct CommonFrameInfo<'a> {
-    header: &'a CommonFrameHeader,
+    header: &'a FrameInfoCommonHeader,
     ptr_bitmaps: &'a [PtrBitMap],
 }
 
@@ -293,11 +293,12 @@ pub(crate) const FRAME_INFO_HEADER_WORDS: usize = 1;
 
 impl<'a> CommonFrameInfo<'a> {
     pub fn from_mem(buf: &'a [usize]) -> Self {
-        assert!(buf.len() >= CommonFrameHeader::WORDS);
+        assert!(buf.len() >= FrameInfoCommonHeader::WORDS);
         debug_assert!(StackFrameType::try_from(&buf[0]).is_ok());
-        let header = unsafe { &*buf.as_ptr().cast::<CommonFrameHeader>() };
+        let header = unsafe { &*buf.as_ptr().cast::<FrameInfoCommonHeader>() };
         let num_bitmaps = header.num_payload_words.div_ceil(PtrBitMap::BITS);
-        let bitmaps_raw = &buf[CommonFrameHeader::WORDS..CommonFrameHeader::WORDS + num_bitmaps];
+        let bitmaps_raw =
+            &buf[FrameInfoCommonHeader::WORDS..FrameInfoCommonHeader::WORDS + num_bitmaps];
         let ptr_bitmaps = PtrBitMap::slice_from_words(bitmaps_raw);
         CommonFrameInfo {
             header,
@@ -305,10 +306,10 @@ impl<'a> CommonFrameInfo<'a> {
         }
     }
     pub unsafe fn from_raw_ptr(ptr: NonNull<usize>) -> Self {
-        let header = unsafe { CommonFrameHeader::from_raw_ptr(ptr) };
+        let header = unsafe { FrameInfoCommonHeader::from_raw_ptr(ptr) };
         let num_bitmaps = header.num_payload_words.div_ceil(PtrBitMap::BITS);
         let bitmaps_ptr = unsafe {
-            ptr.add(CommonFrameHeader::WORDS)
+            ptr.add(FrameInfoCommonHeader::WORDS)
                 .as_ptr()
                 .cast::<PtrBitMap>()
         };
@@ -319,10 +320,10 @@ impl<'a> CommonFrameInfo<'a> {
         }
     }
     pub unsafe fn frame_type_from_raw_ptr(ptr: NonNull<usize>) -> StackFrameType {
-        unsafe { CommonFrameHeader::from_raw_ptr(ptr).frame_type }
+        unsafe { FrameInfoCommonHeader::from_raw_ptr(ptr).frame_type }
     }
     pub unsafe fn num_payload_words_from_raw_ptr(ptr: NonNull<usize>) -> usize {
-        unsafe { CommonFrameHeader::from_raw_ptr(ptr).num_payload_words }
+        unsafe { FrameInfoCommonHeader::from_raw_ptr(ptr).num_payload_words }
     }
     pub fn entry_code_addr(&self) -> NonNull<usize> {
         self.header.entry_code_addr
@@ -348,7 +349,7 @@ impl<'a> CommonFrameInfo<'a> {
         PtrBitMap::idx_is_ptr(self.ptr_bitmaps, idx)
     }
     pub fn size_words(&self) -> usize {
-        CommonFrameHeader::WORDS + self.ptr_bitmaps.len()
+        FrameInfoCommonHeader::WORDS + self.ptr_bitmaps.len()
     }
 }
 
@@ -752,7 +753,7 @@ impl<'info> EndFrame<'info> {
 const DUMMY_ENTRY_CODE: usize = 1;
 
 // sentinil frame with 0 payload words
-static END_INFO_TABLE: [usize; CommonFrameHeader::WORDS] =
+static END_INFO_TABLE: [usize; FrameInfoCommonHeader::WORDS] =
     [StackFrameType::End as usize, DUMMY_ENTRY_CODE, 0];
 
 /// layout:
@@ -793,7 +794,7 @@ impl<'info> EndInfo<'info> {
 ///
 /// this is meant to be used as a view of the underlying memory
 #[repr(C)]
-struct CommonClosureHeader {
+struct ClosureInfoCommonHeader {
     closure_type: TyClosure,
 
     // notes:
@@ -811,11 +812,11 @@ struct CommonClosureHeader {
 }
 
 const _: () = assert!(
-    std::mem::size_of::<CommonClosureHeader>() == 3 * std::mem::size_of::<usize>()
-        && std::mem::align_of::<CommonClosureHeader>() == std::mem::align_of::<usize>()
+    std::mem::size_of::<ClosureInfoCommonHeader>() == 3 * std::mem::size_of::<usize>()
+        && std::mem::align_of::<ClosureInfoCommonHeader>() == std::mem::align_of::<usize>()
 );
 
-impl CommonClosureHeader {
+impl ClosureInfoCommonHeader {
     const WORDS: usize = std::mem::size_of::<Self>() / std::mem::size_of::<usize>();
 
     unsafe fn from_raw_ptr<'a>(ptr: NonNull<usize>) -> &'a Self {
@@ -828,22 +829,22 @@ impl CommonClosureHeader {
 /// header layout shared by different types of closure info tables
 ///
 /// fields:
-///   CommonClosureHeader
+///   ClosureInfoCommonHeader
 ///   PtrBitMap[w], where w = ceil(num_payload_words / PtrBitMap::BITS)
 pub(crate) struct CommonClosureInfo<'a> {
-    header: &'a CommonClosureHeader,
+    header: &'a ClosureInfoCommonHeader,
     ptr_bitmaps: &'a [PtrBitMap],
 }
 
 impl<'a> CommonClosureInfo<'a> {
     pub fn from_mem(buf: &'a [usize]) -> Self {
-        assert!(buf.len() >= CommonClosureHeader::WORDS);
+        assert!(buf.len() >= ClosureInfoCommonHeader::WORDS);
         debug_assert!(TyClosure::try_from(&buf[0]).is_ok());
         debug_assert_ne!(buf[1], 0);
-        let header = unsafe { &*buf.as_ptr().cast::<CommonClosureHeader>() };
+        let header = unsafe { &*buf.as_ptr().cast::<ClosureInfoCommonHeader>() };
         let num_bitmaps = header.num_payload_words.div_ceil(PtrBitMap::BITS);
         let bitmaps_raw =
-            &buf[CommonClosureHeader::WORDS..CommonClosureHeader::WORDS + num_bitmaps];
+            &buf[ClosureInfoCommonHeader::WORDS..ClosureInfoCommonHeader::WORDS + num_bitmaps];
         let ptr_bitmaps = PtrBitMap::slice_from_words(bitmaps_raw);
         Self {
             header,
@@ -851,10 +852,10 @@ impl<'a> CommonClosureInfo<'a> {
         }
     }
     pub unsafe fn from_raw_ptr(ptr: NonNull<usize>) -> Self {
-        let header = unsafe { CommonClosureHeader::from_raw_ptr(ptr) };
+        let header = unsafe { ClosureInfoCommonHeader::from_raw_ptr(ptr) };
         let num_bitmaps = header.num_payload_words.div_ceil(PtrBitMap::BITS);
         let bitmaps_ptr = unsafe {
-            ptr.add(CommonClosureHeader::WORDS)
+            ptr.add(ClosureInfoCommonHeader::WORDS)
                 .as_ptr()
                 .cast::<PtrBitMap>()
         };
@@ -865,10 +866,10 @@ impl<'a> CommonClosureInfo<'a> {
         }
     }
     pub unsafe fn closure_type_from_raw_ptr(ptr: NonNull<usize>) -> TyClosure {
-        unsafe { CommonClosureHeader::from_raw_ptr(ptr).closure_type }
+        unsafe { ClosureInfoCommonHeader::from_raw_ptr(ptr).closure_type }
     }
     pub unsafe fn num_payload_words_from_raw_ptr(ptr: NonNull<usize>) -> usize {
-        unsafe { CommonClosureHeader::from_raw_ptr(ptr).num_payload_words }
+        unsafe { ClosureInfoCommonHeader::from_raw_ptr(ptr).num_payload_words }
     }
     pub fn closure_type(&self) -> TyClosure {
         self.header.closure_type
@@ -891,7 +892,7 @@ impl<'a> CommonClosureInfo<'a> {
     }
     /// returns number of words of the common closure header
     pub fn size_words(&self) -> usize {
-        CommonClosureHeader::WORDS + self.ptr_bitmaps.len()
+        ClosureInfoCommonHeader::WORDS + self.ptr_bitmaps.len()
     }
 }
 
@@ -1062,7 +1063,7 @@ impl<'a> ConsInfo<'a> {
 // where the payload is the address of thunk's evaluated result
 //
 // this can be shared and thus made static lifetime
-static INDIRECTION_INFO_TABLE: [usize; CommonClosureHeader::WORDS + 1] =
+static INDIRECTION_INFO_TABLE: [usize; ClosureInfoCommonHeader::WORDS + 1] =
     [TyClosure::Indirection as usize, DUMMY_ENTRY_CODE, 1, 0b1];
 
 pub(crate) struct IndirectionInfo;
@@ -1076,7 +1077,7 @@ impl IndirectionInfo {
 // partial application closure info table:
 // 0 placeholder payload words
 // since we will place the dynamic length in the heap space
-static PAP_INFO_TABLE: [usize; CommonClosureHeader::WORDS] =
+static PAP_INFO_TABLE: [usize; ClosureInfoCommonHeader::WORDS] =
     [TyClosure::PAP as usize, DUMMY_ENTRY_CODE, 0];
 
 pub(crate) struct PAPInfo;
@@ -1092,7 +1093,7 @@ impl PAPInfo {
 //   Indirection closure; this is so that when an evaluated result is done, the
 //   blackhole closure can be overwritten by an indrection closure in-place on
 //   the heap
-static BLACKHOLE_INFO_TABLE: [usize; CommonClosureHeader::WORDS + 1] =
+static BLACKHOLE_INFO_TABLE: [usize; ClosureInfoCommonHeader::WORDS + 1] =
     [TyClosure::Blackhole as usize, DUMMY_ENTRY_CODE, 1, 0b0];
 
 pub(crate) struct BlackholeInfo;
