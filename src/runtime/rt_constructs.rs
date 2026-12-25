@@ -1087,6 +1087,22 @@ impl PAPInfo {
     }
 }
 
+// blackhole info table:
+//   1 non-ptr word reserved in order to atleast have enough space/size of an
+//   Indirection closure; this is so that when an evaluated result is done, the
+//   blackhole closure can be overwritten by an indrection closure in-place on
+//   the heap
+static BLACKHOLE_INFO_TABLE: [usize; CommonClosureHeader::WORDS + 1] =
+    [TyClosure::Blackhole as usize, DUMMY_ENTRY_CODE, 1, 0b0];
+
+pub(crate) struct BlackholeInfo;
+
+impl BlackholeInfo {
+    pub fn static_addr() -> NonNull<usize> {
+        NonNull::from(&BLACKHOLE_INFO_TABLE).cast::<usize>()
+    }
+}
+
 /// <<--- info tables for different closure types
 
 /// this is kept in the heap
