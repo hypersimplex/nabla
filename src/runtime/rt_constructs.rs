@@ -795,11 +795,11 @@ struct CommonClosureHeader {
 
     // notes:
     // - interpreter mode:
-    //   - this indexes into `code_region` for Fun saturated body, Thunk body
-    //   - 0/unused for: Cons, PAP, Blackhole, Indirection (VM does the
+    //   - code address for Fun saturated body / thunk body
+    //   - placeholder for Cons / PAP / Blackhole / Indirection (VM does the
     //     dispatch by `closure_type`)
     // - native mode: need to have entry code pointers for all closure types
-    entry_code_pc: usize,
+    entry_code_addr: NonNull<usize>,
 
     // number of payload words immediately following the `Closure` header
     //
@@ -817,6 +817,7 @@ impl CommonClosureHeader {
 
     unsafe fn from_raw_ptr<'a>(ptr: NonNull<usize>) -> &'a Self {
         debug_assert!(TyClosure::try_from(unsafe { &*ptr.as_ptr() }).is_ok());
+        debug_assert_ne!(unsafe { *ptr.add(1).as_ptr() }, 0);
         unsafe { &*ptr.cast::<Self>().as_ptr() }
     }
 }
@@ -835,6 +836,7 @@ impl<'a> CommonClosureInfo<'a> {
     pub fn from_mem(buf: &'a [usize]) -> Self {
         debug_assert!(buf.len() >= CommonClosureHeader::WORDS);
         debug_assert!(TyClosure::try_from(&buf[0]).is_ok());
+        debug_assert_ne!(buf[1], 0);
         let header = unsafe { &*buf.as_ptr().cast::<CommonClosureHeader>() };
         let num_bitmaps = header.num_payload_words.div_ceil(PtrBitMap::BITS);
         let bitmaps_raw =
@@ -868,8 +870,8 @@ impl<'a> CommonClosureInfo<'a> {
     pub fn closure_type(&self) -> TyClosure {
         self.header.closure_type
     }
-    pub fn entry_code_pc(&self) -> usize {
-        self.header.entry_code_pc
+    pub fn entry_code_addr(&self) -> NonNull<usize> {
+        self.header.entry_code_addr
     }
     pub fn num_payload_words(&self) -> usize {
         self.header.num_payload_words
