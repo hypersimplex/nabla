@@ -889,6 +889,7 @@ impl<'a> CommonClosureInfo<'a> {
         debug_assert!(idx < self.header.num_payload_words);
         PtrBitMap::idx_is_ptr(self.ptr_bitmaps, idx)
     }
+    /// returns number of words of the common closure header
     pub fn size_words(&self) -> usize {
         CommonClosureHeader::WORDS + self.ptr_bitmaps.len()
     }
@@ -896,12 +897,87 @@ impl<'a> CommonClosureInfo<'a> {
 
 /// specialization of info tables for different closure types --->>
 
-/// [todo]
+/// layout:
+///   CommonClosureInfo (contains `w_payload` bitmap words about free
+///     variables)
+///   arity: usize
+///   param: PtrBitMap[w_arg]
+///
+///   where `w_payload` = ceil(num_free_vars / PtrBitMap::BITS)
+///         `w_arg`     = ceil(arity / PtrBitMap::BITS)
 pub(crate) struct FunInfo<'a> {
-    reserved: &'a (),
+    // contains encoding of free variables
+    // and these are stored in the closure after the closure header
+    common_info: CommonClosureInfo<'a>,
+
+    // arity of the function
+    arity: &'a usize,
+
+    // encoding pointer vs. non-pointer of parameters only;
+    // the actual arguments are supplied by the surround context
+    // (eg: via the stack or PAP closure)
+    param_bitmaps: &'a [PtrBitMap],
 }
 
-/// [todo]
+impl<'a> FunInfo<'a> {
+    pub fn from_mem(buf: &'a [usize]) -> Self {
+        let common_info = CommonClosureInfo::from_mem(buf);
+        debug_assert_eq!(common_info.closure_type(), TyClosure::Fun);
+        let tail = &buf[common_info.size_words()..];
+        let arity = &tail[0];
+        debug_assert!(*arity > 0);
+        let num_param_bitmaps = arity.div_ceil(PtrBitMap::BITS);
+        let param_bitmaps = PtrBitMap::slice_from_words(&tail[1..1 + num_param_bitmaps]);
+        Self {
+            common_info,
+            arity,
+            param_bitmaps,
+        }
+    }
+    pub unsafe fn from_raw_ptr(ptr: NonNull<usize>) -> Self {
+        let common_info = unsafe { CommonClosureInfo::from_raw_ptr(ptr) };
+        debug_assert_eq!(common_info.closure_type(), TyClosure::Fun);
+        let tail_ptr = unsafe { ptr.add(common_info.size_words()) };
+        let arity = unsafe { tail_ptr.as_ref() };
+        debug_assert!(*arity > 0);
+        let num_param_bitmaps = arity.div_ceil(PtrBitMap::BITS);
+        let param_bitmaps = unsafe {
+            std::slice::from_raw_parts(
+                tail_ptr.add(1).as_ptr().cast::<PtrBitMap>(),
+                num_param_bitmaps,
+            )
+        };
+        Self {
+            common_info,
+            arity,
+            param_bitmaps,
+        }
+    }
+    pub fn common_info(&self) -> &CommonClosureInfo<'a> {
+        &self.common_info
+    }
+    pub fn entry_code_addr(&self) -> NonNull<usize> {
+        self.common_info.entry_code_addr()
+    }
+    pub fn arity(&self) -> usize {
+        *self.arity
+    }
+    pub fn num_free_vars(&self) -> usize {
+        self.common_info.num_payload_words()
+    }
+    pub fn free_var_is_ptr(&self, idx: usize) -> bool {
+        self.common_info.bitmap_idx_is_ptr(idx)
+    }
+    pub fn param_is_ptr(&self, idx: usize) -> bool {
+        debug_assert!(idx < *self.arity);
+        PtrBitMap::idx_is_ptr(self.param_bitmaps, idx)
+    }
+    pub fn size_words(&self) -> usize {
+        // 1 for arity
+        self.common_info.size_words() + 1 + self.param_bitmaps.len()
+    }
+}
+
 pub(crate) struct ThunkInfo<'a> {
     reserved: &'a (),
 }
