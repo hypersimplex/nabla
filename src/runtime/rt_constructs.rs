@@ -1056,9 +1056,21 @@ impl<'a> ConsInfo<'a> {
     }
 }
 
-/// [todo]
-pub(crate) struct PAPInfo<'a> {
-    reserved: &'a (),
+// Indirection closure info table:
+// 1 payload word
+// 0b1 corresponding to bitmap encoding the pointer payload
+// where the payload is the address of thunk's evaluated result
+//
+// this can be shared and thus made static lifetime
+static INDIRECTION_INFO_TABLE: [usize; CommonClosureHeader::WORDS + 1] =
+    [TyClosure::Indirection as usize, DUMMY_ENTRY_CODE, 1, 0b1];
+
+pub(crate) struct IndirectionInfo;
+
+impl IndirectionInfo {
+    pub fn static_addr() -> NonNull<usize> {
+        NonNull::from(&INDIRECTION_INFO_TABLE).cast::<usize>()
+    }
 }
 
 /// [todo]
