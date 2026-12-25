@@ -978,11 +978,39 @@ impl<'a> FunInfo<'a> {
     }
 }
 
+/// layout:
+///   CommonClosureInfo (num_payload_words >= 1 in order to reserve
+///                      room for in-place Indirection overwrite even when
+///                      capturing 0 free vars)
 pub(crate) struct ThunkInfo<'a> {
-    reserved: &'a (),
+    common_info: CommonClosureInfo<'a>,
 }
 
-/// [todo]
+impl<'a> ThunkInfo<'a> {
+    pub fn from_mem(buf: &'a [usize]) -> Self {
+        Self::from_common(CommonClosureInfo::from_mem(buf))
+    }
+    pub unsafe fn from_raw_ptr(ptr: NonNull<usize>) -> Self {
+        Self::from_common(unsafe { CommonClosureInfo::from_raw_ptr(ptr) })
+    }
+    pub fn common_info(&self) -> &CommonClosureInfo<'a> {
+        &self.common_info
+    }
+    pub fn entry_code_addr(&self) -> NonNull<usize> {
+        self.common_info.entry_code_addr()
+    }
+    pub fn size_words(&self) -> usize {
+        self.common_info.size_words()
+    }
+    // non-pub:
+    fn from_common(common_info: CommonClosureInfo<'a>) -> Self {
+        debug_assert_eq!(common_info.closure_type(), TyClosure::Unevaluated);
+        // check for constraint for storing indirection
+        debug_assert!(common_info.num_payload_words() >= 1);
+        Self { common_info }
+    }
+}
+
 pub(crate) struct ConsInfo<'a> {
     reserved: &'a (),
 }
