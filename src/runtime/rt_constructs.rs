@@ -244,6 +244,11 @@ impl PtrBitMap {
         debug_assert!(idx < Self::BITS);
         self.bitmap & (1usize << idx) != 0
     }
+    pub fn idx_is_ptr(bitmaps: &[Self], idx: usize) -> bool {
+        let word_idx = idx / Self::BITS;
+        let bit_idx = idx % Self::BITS;
+        bitmaps[word_idx].is_ptr(bit_idx)
+    }
 }
 
 /// structure shared by all frame info tables and meant to be used as a view
@@ -340,9 +345,7 @@ impl<'a> CommonFrameInfo<'a> {
     }
     pub fn bitmap_idx_is_ptr(&self, idx: usize) -> bool {
         debug_assert!(idx < self.header.num_payload_words);
-        let word_idx = idx / PtrBitMap::BITS;
-        let bit_idx = idx % PtrBitMap::BITS;
-        self.ptr_bitmaps[word_idx].is_ptr(bit_idx)
+        PtrBitMap::idx_is_ptr(self.ptr_bitmaps, idx)
     }
     pub fn size_words(&self) -> usize {
         CommonFrameHeader::WORDS + self.ptr_bitmaps.len()
@@ -834,7 +837,7 @@ pub(crate) struct CommonClosureInfo<'a> {
 
 impl<'a> CommonClosureInfo<'a> {
     pub fn from_mem(buf: &'a [usize]) -> Self {
-        debug_assert!(buf.len() >= CommonClosureHeader::WORDS);
+        assert!(buf.len() >= CommonClosureHeader::WORDS);
         debug_assert!(TyClosure::try_from(&buf[0]).is_ok());
         debug_assert_ne!(buf[1], 0);
         let header = unsafe { &*buf.as_ptr().cast::<CommonClosureHeader>() };
@@ -884,9 +887,7 @@ impl<'a> CommonClosureInfo<'a> {
     }
     pub fn bitmap_idx_is_ptr(&self, idx: usize) -> bool {
         debug_assert!(idx < self.header.num_payload_words);
-        let word_idx = idx / PtrBitMap::BITS;
-        let bit_idx = idx % PtrBitMap::BITS;
-        self.ptr_bitmaps[word_idx].is_ptr(bit_idx)
+        PtrBitMap::idx_is_ptr(self.ptr_bitmaps, idx)
     }
     pub fn size_words(&self) -> usize {
         CommonClosureHeader::WORDS + self.ptr_bitmaps.len()
