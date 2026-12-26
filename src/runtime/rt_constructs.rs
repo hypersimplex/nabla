@@ -1389,7 +1389,7 @@ pub(crate) enum ByteCode {
     // stack, environment & register moves --->>
 
     // compile-time immediate operand: [val: i64] (inline 64-bit word in code_region)
-    PushIntImm,
+    PushIntImm = 0,
     // compile-time immediate operand: [val: f64] (inline 64-bit word in code_region)
     PushFloatImm,
     // compile-time immediate operand: [addr: usize]
@@ -1536,6 +1536,17 @@ pub(crate) enum ByteCode {
     BytesGt,
     BytesGe,
     // <<--- deferred (Bytes#)
+}
+
+impl TryFrom<usize> for ByteCode {
+    type Error = ();
+    fn try_from(word: usize) -> Result<Self, Self::Error> {
+        if word <= Self::BytesGe as usize {
+            Ok(unsafe { std::mem::transmute::<usize, Self>(word) })
+        } else {
+            Err(())
+        }
+    }
 }
 
 // notes: code region of Fun --->>
