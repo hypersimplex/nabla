@@ -147,60 +147,6 @@ impl Registers {
 /// long-lived / static memory region
 pub(crate) struct MemStatic(pub Vec<u8>);
 
-/// Meta data for each distinct closure type (including data constructor)
-/// describing layout for the closure. This is meant to be kept in a static
-/// lifetime memory region.
-#[repr(C)]
-pub(crate) struct InfoTable {
-    ty: TyClosure,
-
-    // for Con and PAP, the code does a return to the underlying continuation
-    // pointer to static code region if no arguments are supplied
-    //
-    // for PAP, if there are additional arguments supplied, using eval/apply
-    // convention the caller takes care of the arity check (done in a helper function)
-    // that will call the underlying function (if exact arity), allocating a new PAP
-    // (if undersaturation), or pushing a new application frame (if excess args) before
-    // calling the underlying function with exact args
-    entry_code: CodeRegionPtr,
-
-    // This is applicable to Fun.
-    // This is not applicable for PAP, instead PAP stores remaining arity and
-    // already-applied number of args in its payload on the heap.
-    arity: u64,
-
-    // number of total words in the payload region of the closure
-    num_payload_words: u64,
-    //
-    // ceil(`num_payload_words` / PtrBitMap::BITS) bitmap words immediately follow `num_payload_words`
-    // where each bit in the bitmap indicates:
-    //   0 : not a pointer
-    //   1 : is a pointer
-    // which is used by the garbage collector
-}
-
-impl InfoTable {
-    pub fn num_bitmaps(&self) -> usize {
-        (self.num_payload_words as usize).div_ceil(PtrBitMap::BITS)
-    }
-    pub fn bitmap_idx_is_ptr(this: NonNull<InfoTable>, idx: usize) -> bool {
-        debug_assert!(idx < unsafe { this.as_ref().payload_count() });
-        let word_idx = idx / PtrBitMap::BITS;
-        let bit_idx = idx % PtrBitMap::BITS;
-        let bitmaps_start = unsafe { this.add(1).cast::<PtrBitMap>() };
-        let target_bitmap = unsafe { bitmaps_start.add(word_idx).as_ref() };
-        target_bitmap.is_ptr(bit_idx)
-    }
-    /// meant to be used by the runtime GC to copy closure
-    pub fn payload_sz_bytes(&self) -> usize {
-        self.num_payload_words as usize * std::mem::size_of::<usize>()
-    }
-    /// payload count in the number of words
-    pub fn payload_count(&self) -> usize {
-        self.num_payload_words as _
-    }
-}
-
 /// Each bit in the word encodes if its associated payload word is a pointer
 /// or not. Bit value at i-th bit:
 ///   1: i-th payload word is a pointer
@@ -448,10 +394,6 @@ impl<'a> TryFrom<&'a usize> for TyClosure {
         }
     }
 }
-
-/// reference to the memory region storing byte code of the closure
-#[repr(C)]
-pub(crate) struct CodeRegionPtr(pub NonNull<u8>);
 
 /// todo: compress this / pack this into header of frame
 #[repr(usize)]
@@ -805,7 +747,7 @@ struct ClosureInfoCommonHeader {
     // - native mode: need to have entry code pointers for all closure types
     entry_code_addr: NonNull<usize>,
 
-    // number of payload words immediately following the `Closure` header
+    // number of payload words immediately following `ClosureHeader`
     //
     // for PAP: ignore this field; the payload length is stored in the closure
     num_payload_words: usize,
@@ -821,6 +763,7 @@ impl ClosureInfoCommonHeader {
 
     unsafe fn from_raw_ptr<'a>(ptr: NonNull<usize>) -> &'a Self {
         debug_assert!(TyClosure::try_from(unsafe { &*ptr.as_ptr() }).is_ok());
+        // sanity check on the entry code
         debug_assert_ne!(unsafe { *ptr.add(1).as_ptr() }, 0);
         unsafe { &*ptr.cast::<Self>().as_ptr() }
     }
@@ -1063,8 +1006,12 @@ impl<'a> ConsInfo<'a> {
 // where the payload is the address of thunk's evaluated result
 //
 // this can be shared and thus made static lifetime
-static INDIRECTION_INFO_TABLE: [usize; ClosureInfoCommonHeader::WORDS + 1] =
-    [TyClosure::Indirection as usize, DUMMY_ENTRY_CODE, 1, 0b1];
+static INDIRECTION_INFO_TABLE: [usize; ClosureInfoCommonHeader::WORDS + 1] = [
+    TyClosure::Indirection as usize,
+    DUMMY_ENTRY_CODE,
+    IndirectionClosure::PAYLOAD_WORDS,
+    0b1,
+];
 
 pub(crate) struct IndirectionInfo;
 
@@ -1093,8 +1040,12 @@ impl PAPInfo {
 //   Indirection closure; this is so that when an evaluated result is done, the
 //   blackhole closure can be overwritten by an indrection closure in-place on
 //   the heap
-static BLACKHOLE_INFO_TABLE: [usize; ClosureInfoCommonHeader::WORDS + 1] =
-    [TyClosure::Blackhole as usize, DUMMY_ENTRY_CODE, 1, 0b0];
+static BLACKHOLE_INFO_TABLE: [usize; ClosureInfoCommonHeader::WORDS + 1] = [
+    TyClosure::Blackhole as usize,
+    DUMMY_ENTRY_CODE,
+    IndirectionClosure::PAYLOAD_WORDS,
+    0b0,
+];
 
 pub(crate) struct BlackholeInfo;
 
@@ -1106,93 +1057,317 @@ impl BlackholeInfo {
 
 /// <<--- info tables for different closure types
 
-/// this is kept in the heap
+/// heap/static closure header layouts --->>
+
+/// we'll use uniform header at the start of every closure
+///
+/// layout by `TyClosure`:
+///   - `Fun`:         [ClosureHeader | free_vars...]       (`FunClosureHeader` / `FunClosure`)
+///   - `Unevaluated`: [ClosureHeader | free_vars...]       (`ThunkClosure`, >= 1 word for Indirection)
+///   - `Cons`:        [ClosureHeader | fields...]          (`ConsClosure`, 0 words if nullary)
+///   - `Blackhole`:   [ClosureHeader | reserved]           (`BlackholeClosure`, 1 non-ptr word)
+///   - `Indirection`: [ClosureHeader | target ]            (`IndirectionClosure`)
+///   - `PAP`:         [PAPClosureHeader | applied_args...] (`PAPClosure`, `n_args_applied` words)
+/// where PAPClosureHeader is an extension of ClosureHeader
+#[repr(transparent)]
+#[derive(Debug)]
+pub(crate) struct ClosureHeader {
+    // bit tagging:
+    //   bit 0 == 0: `CommonClosureInfo` address
+    //   bit 0 == 1: forwarding address (unmask bit 0) for GC
+    info_or_fwd: NonNull<usize>,
+}
+
+/// starting address of a closure, typed by `ClosureHeader`;
+/// the closure's remaining payload layout are described by the header
+pub(crate) type ClosurePtr = NonNull<ClosureHeader>;
+
+#[repr(transparent)]
+#[derive(Debug)]
+pub(crate) struct FunClosureHeader(ClosureHeader);
+
+impl FunClosureHeader {
+    pub fn new(info_addr: NonNull<usize>) -> Self {
+        let header = ClosureHeader::new(info_addr);
+        debug_assert_eq!(header.closure_type(), TyClosure::Fun);
+        Self(header)
+    }
+}
+
+pub(crate) type FunClosurePtr = NonNull<FunClosureHeader>;
+
+/// this is used to overwrite a thunk once evaluation is complete
 #[repr(C)]
-pub(crate) struct Closure {
-    // pointer to its metadata / layout info located in a static memory region
-    info: NonNull<InfoTable>,
-
-    // used for GC
-    // todo: pack this fwd pointer into header instead
-    fwd_ptr: Option<usize>,
-
-    // force alignment to word
-    _align: [usize; 0],
-    //
-    // actual closure payload then follows
-    //
-    // for example, PAP:
-    //   [free_variable: n_free_vars],
-    //   func_closure_ptr
-    //   n_args_applied
-    //   n_args_remaining // arity of PAP
-    //   [arg_applied: n_args_applied],
-    //
-    // for Fun:
-    //   [free_variable: n_free_vars],
-    //   [arg_applied: n_args_applied],
+#[derive(Debug)]
+pub(crate) struct IndirectionClosure {
+    pub header: ClosureHeader,
+    pub target: ClosurePtr,
 }
 
-impl Closure {
-    pub fn get_info_addr(&self) -> NonNull<InfoTable> {
-        self.info
-    }
-    pub fn get_closure_header_sz_bytes(&self) -> usize {
-        std::mem::size_of::<Closure>()
-    }
-    /// get the entire size of the current closure occupying the heap
-    pub fn get_closure_sz_bytes(&self) -> usize {
-        self.get_closure_header_sz_bytes() + unsafe { self.info.as_ref().payload_sz_bytes() }
-    }
-    pub fn get_payload_count(&self) -> usize {
-        unsafe { self.info.as_ref().payload_count() }
-    }
-    /// user needs to make sure idx is within number of total payloads as indicated in the info table
-    pub fn get_payload_field_addr(this: NonNull<Self>, idx: usize) -> *mut u8 {
-        let addr_payload_start =
-            this.addr().get() + unsafe { this.as_ref() }.get_closure_header_sz_bytes();
+impl IndirectionClosure {
+    pub const PAYLOAD_WORDS: usize =
+        std::mem::size_of::<Self>() / std::mem::size_of::<usize>() - ClosureHeader::WORDS;
+}
 
-        let ptr_payload_start = this
-            .with_addr(std::num::NonZero::new(addr_payload_start).unwrap())
-            .cast::<usize>();
+/// PAPClosureHeader is an extension to ClosureHeader with additional suffix fields
+///
+/// PAPClosure is prefixed by this header followed by `n_args_applied`
+/// arguments
+#[repr(C)]
+#[derive(Debug)]
+pub(crate) struct PAPClosureHeader {
+    pub header: ClosureHeader,
 
-        unsafe { ptr_payload_start.add(idx).as_ptr().cast::<u8>() }
+    // remaining count of arguments still needed
+    pub arity_remaining: usize,
+
+    // count of already supplied arguments to the underlying function
+    pub n_args_applied: usize,
+
+    // note: GC updates `func` before reading its param bitmap and scanning
+    // `applied_args` of PAPClosure
+    pub func: FunClosurePtr,
+}
+
+impl PAPClosureHeader {
+    pub const WORDS: usize = std::mem::size_of::<Self>() / std::mem::size_of::<usize>();
+}
+
+/// expose common functionalities for all closures
+impl ClosureHeader {
+    pub const WORDS: usize = std::mem::size_of::<Self>() / std::mem::size_of::<usize>();
+    const FWD_TAG_BIT: usize = 0b1;
+
+    pub fn new(info_addr: NonNull<usize>) -> Self {
+        debug_assert!(info_addr.is_aligned());
+        Self {
+            info_or_fwd: info_addr,
+        }
     }
-    pub unsafe fn read_payload_word(this: NonNull<Self>, idx: usize) -> usize {
-        unsafe { *Self::get_payload_field_addr(this, idx).cast::<usize>() }
+    pub fn is_forwarded(&self) -> bool {
+        (self.info_or_fwd.addr().get() & Self::FWD_TAG_BIT) != 0
     }
-    pub unsafe fn write_payload_word(this: NonNull<Self>, idx: usize, val: usize) {
-        unsafe { *Self::get_payload_field_addr(this, idx).cast::<usize>() = val }
+    // pointer to info table
+    pub fn info_addr(&self) -> NonNull<usize> {
+        debug_assert!(!self.is_forwarded());
+        self.info_or_fwd
+    }
+    pub fn closure_type(&self) -> TyClosure {
+        unsafe { CommonClosureInfo::closure_type_from_raw_ptr(self.info_addr()) }
+    }
+    pub unsafe fn payload_word_ptr(this: ClosurePtr, idx: usize) -> *mut usize {
+        unsafe { this.cast::<usize>().add(Self::WORDS + idx).as_ptr() }
+    }
+    unsafe fn payload_slice<'a>(this: ClosurePtr, len: usize) -> &'a [usize] {
+        unsafe { std::slice::from_raw_parts(Self::payload_word_ptr(this, 0), len) }
+    }
+    pub unsafe fn read_payload_word(this: ClosurePtr, idx: usize) -> usize {
+        unsafe { *Self::payload_word_ptr(this, idx) }
+    }
+    pub unsafe fn write_payload_word(this: ClosurePtr, idx: usize, val: usize) {
+        unsafe { *Self::payload_word_ptr(this, idx) = val }
     }
 }
 
-impl gc::ManagedObj for Closure {
+impl gc::ManagedObj for ClosureHeader {
     fn new(_sz_bytes: usize) -> Self {
         todo!();
     }
     fn get_fwd_addr(&self) -> Option<usize> {
-        self.fwd_ptr
+        if self.is_forwarded() {
+            // unmask the tagged bit
+            Some(self.info_or_fwd.addr().get() & !Self::FWD_TAG_BIT)
+        } else {
+            None
+        }
     }
     fn set_forwarding_addr(&mut self, dest_addr: usize) {
-        self.fwd_ptr.replace(dest_addr);
+        debug_assert!(!self.is_forwarded());
+        debug_assert!(dest_addr != 0 && dest_addr % std::mem::align_of::<usize>() == 0);
+        let tagged = std::num::NonZero::new(dest_addr | Self::FWD_TAG_BIT).unwrap();
+        self.info_or_fwd = NonNull::without_provenance(tagged);
     }
     fn get_num_payload(&self) -> usize {
-        self.get_payload_count()
+        // [todo] for PAP: stores dynamic payload length in `PAPClosureHeader`
+        debug_assert_ne!(self.closure_type(), TyClosure::PAP);
+        unsafe { CommonClosureInfo::num_payload_words_from_raw_ptr(self.info_addr()) }
     }
-    /// returns the total number of bytes of the object (includes the payload)
     fn get_obj_sz_bytes(&self) -> usize {
-        self.get_closure_sz_bytes()
+        (Self::WORDS + self.get_num_payload()) * std::mem::size_of::<usize>()
     }
-    unsafe fn get_payload_ptr_field(this: NonNull<Closure>, idx: usize) -> Option<*mut *mut u8> {
-        if !InfoTable::bitmap_idx_is_ptr(unsafe { this.as_ref().info }, idx) {
+    unsafe fn get_payload_ptr_field(this: ClosurePtr, idx: usize) -> Option<*mut *mut u8> {
+        // [todo] for PAP: use `PAPClosureHeader::func`'s `FunInfo` for scanning pointers
+        let info = unsafe { CommonClosureInfo::from_raw_ptr(this.as_ref().info_addr()) };
+        debug_assert_ne!(info.closure_type(), TyClosure::PAP);
+        if !info.bitmap_idx_is_ptr(idx) {
             return None;
         }
-        // do another cast since it's a pointer field
-        let ptr_field_addr: *mut *mut u8 =
-            Closure::get_payload_field_addr(this, idx).cast::<*mut u8>();
-        Some(ptr_field_addr)
+        Some(unsafe { Self::payload_word_ptr(this, idx) }.cast::<*mut u8>())
     }
 }
+
+/// <<--- heap/static closure header layouts
+
+/// structured views over heap/static closures --->>
+
+/// note: closures are structured to have possibly variable length payloads
+/// in its suffix while the header is an indirection to info table that is
+/// expected to live in a separate static lifetime region
+
+/// corresponds to function
+pub(crate) struct FunClosure<'heap, 'info> {
+    // kept this for uniformity, otherwise not used after initial parse
+    pub header: &'heap ClosureHeader,
+
+    // structured and borrowed view of info table
+    pub info: FunInfo<'info>,
+
+    // captured variables
+    pub free_vars: &'heap [usize],
+}
+
+impl<'heap, 'info> FunClosure<'heap, 'info> {
+    pub unsafe fn from_raw_ptr(ptr: FunClosurePtr) -> Self {
+        let raw = ptr.cast::<ClosureHeader>();
+        let header = unsafe { raw.as_ref() };
+        let info = unsafe { FunInfo::from_raw_ptr(header.info_addr()) };
+        let free_vars = unsafe { ClosureHeader::payload_slice(raw, info.num_free_vars()) };
+        Self {
+            header,
+            info,
+            free_vars,
+        }
+    }
+}
+
+/// corresponds to updatable closure
+pub(crate) struct ThunkClosure<'heap, 'info> {
+    header: &'heap mut ClosureHeader,
+    pub info: ThunkInfo<'info>,
+    pub free_vars: &'heap [usize],
+}
+
+impl<'heap, 'info> ThunkClosure<'heap, 'info> {
+    pub unsafe fn from_raw_ptr(ptr: ClosurePtr) -> Self {
+        let info = unsafe { ThunkInfo::from_raw_ptr((*ptr.as_ptr()).info_addr()) };
+        let free_vars =
+            unsafe { ClosureHeader::payload_slice(ptr, info.common_info().num_payload_words()) };
+        Self {
+            header: unsafe { &mut *ptr.as_ptr() },
+            info,
+            free_vars,
+        }
+    }
+    /// Overwrite this thunk's header with `BlackholeInfo` in place, consuming the view.
+    pub fn blackhole(self) {
+        *self.header = ClosureHeader::new(BlackholeInfo::static_addr());
+    }
+}
+
+/// an updatable closure is converted to a blackhole closure when entered for
+/// the first time and the computation is still in progress
+pub(crate) struct BlackholeClosure<'heap> {
+    indirection_slot: &'heap mut std::mem::MaybeUninit<IndirectionClosure>,
+}
+
+impl<'heap> BlackholeClosure<'heap> {
+    pub unsafe fn from_raw_ptr(ptr: ClosurePtr) -> Self {
+        debug_assert_eq!(
+            unsafe { (*ptr.as_ptr()).closure_type() },
+            TyClosure::Blackhole
+        );
+        let indirection_slot = unsafe {
+            &mut *ptr
+                .cast::<std::mem::MaybeUninit<IndirectionClosure>>()
+                .as_ptr()
+        };
+        Self { indirection_slot }
+    }
+    /// consume self and overwrite with IndirectionClosure to evaluated result
+    pub fn update_to_indirection(self, target: ClosurePtr) -> &'heap mut IndirectionClosure {
+        self.indirection_slot.write(IndirectionClosure {
+            header: ClosureHeader::new(IndirectionInfo::static_addr()),
+            target,
+        })
+    }
+}
+
+/// corresponds to constructor
+pub(crate) struct ConsClosure<'heap, 'info> {
+    // kept this for uniformity, otherwise not used after initial parse
+    pub header: &'heap ClosureHeader,
+
+    // structured and borrowed view of info table
+    pub info: ConsInfo<'info>,
+
+    // captured variables
+    pub fields: &'heap [usize],
+}
+
+impl<'heap, 'info> ConsClosure<'heap, 'info> {
+    pub unsafe fn from_raw_ptr(ptr: ClosurePtr) -> Self {
+        let header = unsafe { ptr.as_ref() };
+        let info = unsafe { ConsInfo::from_raw_ptr(header.info_addr()) };
+        let fields = unsafe { ClosureHeader::payload_slice(ptr, info.num_constructor_fields()) };
+        Self {
+            header,
+            info,
+            fields,
+        }
+    }
+}
+
+/// corresponds to function that is waiting for more arguments in order to
+/// saturate it
+pub(crate) struct PAPClosure<'heap> {
+    pub header: &'heap PAPClosureHeader,
+
+    // already supplied arguments for the function
+    pub applied_args: &'heap [usize],
+}
+
+impl<'heap> PAPClosure<'heap> {
+    pub unsafe fn from_raw_ptr(ptr: ClosurePtr) -> Self {
+        debug_assert_eq!(unsafe { (*ptr.as_ptr()).closure_type() }, TyClosure::PAP);
+        let pap = ptr.cast::<PAPClosureHeader>();
+        let header = unsafe { pap.as_ref() };
+        let applied_args = unsafe {
+            std::slice::from_raw_parts(pap.add(1).cast::<usize>().as_ptr(), header.n_args_applied)
+        };
+        Self {
+            header,
+            applied_args,
+        }
+    }
+}
+
+pub(crate) enum ClosureView<'heap, 'info> {
+    Fun(FunClosure<'heap, 'info>),
+    Thunk(ThunkClosure<'heap, 'info>),
+    Cons(ConsClosure<'heap, 'info>),
+    PAP(PAPClosure<'heap>),
+    Blackhole(BlackholeClosure<'heap>),
+    Indirection(&'heap IndirectionClosure),
+}
+
+/// utility to dispatch based on the closure's info table
+/// and return typed view of the closure
+impl<'heap, 'info> ClosureView<'heap, 'info> {
+    pub unsafe fn from_raw_ptr(ptr: ClosurePtr) -> Self {
+        match unsafe { (*ptr.as_ptr()).closure_type() } {
+            TyClosure::Fun => Self::Fun(unsafe { FunClosure::from_raw_ptr(ptr.cast()) }),
+            TyClosure::Unevaluated => Self::Thunk(unsafe { ThunkClosure::from_raw_ptr(ptr) }),
+            TyClosure::Cons => Self::Cons(unsafe { ConsClosure::from_raw_ptr(ptr) }),
+            TyClosure::PAP => Self::PAP(unsafe { PAPClosure::from_raw_ptr(ptr) }),
+            TyClosure::Blackhole => Self::Blackhole(unsafe { BlackholeClosure::from_raw_ptr(ptr) }),
+            TyClosure::Indirection => {
+                Self::Indirection(unsafe { ptr.cast::<IndirectionClosure>().as_ref() })
+            }
+        }
+    }
+}
+
+/// <<--- structured views over heap/static closures
 
 /// VM opcodes
 ///
