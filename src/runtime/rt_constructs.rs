@@ -1383,6 +1383,7 @@ impl<'heap, 'info> ClosureView<'heap, 'info> {
 ///
 /// using usize for simplicity for now
 /// [todo] encode op and some operands together in a word
+/// [todo/enhencement] change to register calling convention instead
 #[repr(usize)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ByteCode {
@@ -1446,20 +1447,22 @@ pub(crate) enum ByteCode {
     // compile-time immediate operand: [cont_info_ptr: usize]
     PushContinuation,
 
-    // closure's code may:
+    // pop target closure address from `sp[0]` into `regs.ptr`, then enter it:
     // - follow Indirection / trap on Blackhole
     // - create UpdateFrame when a thunk is encountered
-    // - return via ReturnAddr when WHNF value (Cons, Fun, PAP) is encountered
+    // - ReturnAddr when WHNF value (Cons, Fun, PAP) is encountered
     EnterClosure,
 
     // function call / application
     //
-    // using the eval / apply approach where we check at callsite the arity:
+    // stack on entry: [callee, arg_0, ..., arg_{n_args - 1}] where `callee` is at `sp[0]`
+    // pops `callee` into designated register `regs.ptr`
+    // then checks arity via eval / apply:
     // - exact: enter function with exact arguments (no ApplicationFrame required)
     // - over: create an ApplicationFrame in order to store excess arguments
     // - under: dynamically create a partial application (PAP)
     //
-    // arity is queried via info table of the closure (or in the dynamic payload for PAP)
+    // arity: queried via info table of the closure (or the dynamic payload for PAP)
     //
     // we store meta info about the excess arguments when a new ApplicationFrame is required;
     // this is used by the garbage collector for memory management
@@ -1468,10 +1471,12 @@ pub(crate) enum ByteCode {
     // compile-time immediate operands: [n_args: usize, app_info_ptr: usize]
     Apply,
 
-    // return WHNF closure address in `regs.ptr` (dispatches on top stack frame)
+    // pop closure address from `sp[0]` into `regs.ptr` and dispatch on top stack frame
     ReturnAddr,
-    // return unboxed primitive scalar in `regs.prim_i64` / `regs.prim_f64`
-    ReturnPrim,
+    // pop unboxed Int64# from `sp[0]` into `regs.prim_i64` and dispatch on top stack frame
+    ReturnInt,
+    // pop unboxed Float64# from `sp[0]` into `regs.prim_f64` and dispatch on top stack frame
+    ReturnFloat,
 
     // <<--- STG evaluation, application & returns
 
@@ -1492,33 +1497,33 @@ pub(crate) enum ByteCode {
 
     // unboxed primops --->>
 
-    // unboxed Int64# arithmetic
+    // unboxed Int64# arithmetic (pops operands, pushes result onto stack)
     Int64Add,
     Int64Sub,
     Int64Mul,
     Int64Div,
     Int64Neg,
-    // unboxed comparisons (returns static Bool closure ptr in regs.ptr)
+    // unboxed comparisons (pops operands, pushes result onto stack; todo: push static Bool closure ptr)
     Int64Eq,
     Int64Lt,
     Int64Le,
     Int64Gt,
     Int64Ge,
 
-    // unboxed Float64# arithmetic
+    // unboxed Float64# arithmetic (pops operands, pushes result onto stack)
     Float64Add,
     Float64Sub,
     Float64Mul,
     Float64Div,
     Float64Neg,
-    // unboxed comparisons (returns static Bool closure ptr in regs.ptr)
+    // unboxed comparisons (pops operands, pushes result onto stack; todo: push static Bool closure ptr)
     Float64Eq,
     Float64Lt,
     Float64Le,
     Float64Gt,
     Float64Ge,
 
-    // unboxed numeric conversions
+    // unboxed numeric conversions (pops operand, pushes result onto stack)
     Float64FromInt64,
     Int64FromFloat64,
 
@@ -1564,7 +1569,7 @@ impl TryFrom<usize> for ByteCode {
 //   jumps
 // setup stack local vars and arg slots and do tail transfer (one of):
 // - enter closure
-// - return primitive
+// - return primitive (ReturnInt / ReturnFloat)
 // - return closure address
 // - application with some args
 //
