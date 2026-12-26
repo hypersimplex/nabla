@@ -633,6 +633,10 @@ impl<'stack, 'info> UpdateFrame<'stack, 'info> {
     }
 }
 
+// shared static UpdateInfo table: 1 payload pointer to blackholed thunk
+static UPDATE_INFO_TABLE: [usize; FrameInfoCommonHeader::WORDS + 1] =
+    [StackFrameType::Update as usize, DUMMY_ENTRY_CODE, 1, 0b1];
+
 /// layout:
 ///   [0..4] : CommonFrameInfo (where num_payload_words = 1 for the thunk pointer)
 pub(crate) struct UpdateInfo<'info> {
@@ -640,6 +644,9 @@ pub(crate) struct UpdateInfo<'info> {
 }
 
 impl<'info> UpdateInfo<'info> {
+    pub fn static_addr() -> NonNull<usize> {
+        NonNull::from(&UPDATE_INFO_TABLE).cast::<usize>()
+    }
     pub fn from_mem(buf: &'info [usize]) -> Self {
         Self::from_common(CommonFrameInfo::from_mem(buf))
     }
