@@ -1,11 +1,11 @@
 use crate::runtime::gc::*;
 use crate::runtime::rt_constructs::*;
-use std::ptr::{self, NonNull};
+use std::ptr::NonNull;
 
 /// execute the runtime on the input parameters which are emitted by the compiler
 #[expect(dead_code, reason = "WIP VM entry point not yet wired into pipeline")]
 #[expect(unused_variables, unused_mut, reason = "WIP VM interpreter loop")]
-pub(crate) fn run(code_region: &Vec<usize>, static_mem_region: &Vec<usize>) {
+pub(crate) fn run(code_region: &[usize], static_mem_region: &[usize]) -> Registers {
     // [todo] trigger GC recycle only at safe points of the program;
     // these are points where stack frames are in a consistent state for
     // scanning the roots for recycling; also return register needs to be
@@ -20,11 +20,11 @@ pub(crate) fn run(code_region: &Vec<usize>, static_mem_region: &Vec<usize>) {
 
     // setup: populate the stack with a sentinel EndFrame
     stack.push_frame(FRAME_INFO_HEADER_WORDS, |frame| {
-        frame[0] = EndInfo::static_addr().addr().get();
+        frame[0] = EndInfo::static_addr().as_ptr().expose_provenance();
     });
 
     // testing with 64 MiB
-    // [todo] siwtch to use `Closure` from rt_constructs.rs; NodeInfo is just to compile for now
+    // [todo] switch to use `ClosureHeader` from rt_constructs.rs; NodeInfo is just to compile for now
     let mut heap = GC::<NodeInfo>::new(1usize << 26);
 
     let mut regs = Registers::new();
@@ -32,10 +32,9 @@ pub(crate) fn run(code_region: &Vec<usize>, static_mem_region: &Vec<usize>) {
     let mut pc = 0;
     // interpreter loop
     loop {
-        let code = &code_region[pc];
-
-        // [todo] add checks
-        let byte_code: &ByteCode = unsafe { &*ptr::from_ref(code).cast::<ByteCode>() };
+        let word = code_region[pc];
+        let byte_code = ByteCode::try_from(word)
+            .unwrap_or_else(|_| panic!("invalid bytecode opcode: {}", word));
 
         use ByteCode::*;
         match byte_code {
@@ -65,15 +64,15 @@ pub(crate) fn run(code_region: &Vec<usize>, static_mem_region: &Vec<usize>) {
             }
             PushClosureField => {
                 let field_idx = code_region[pc + 1];
-                let closure = NonNull::new(regs.ptr as *mut Closure).unwrap();
-                stack.push(unsafe { Closure::read_payload_word(closure, field_idx) });
+                let closure = ClosurePtr::new(regs.ptr as *mut ClosureHeader).unwrap();
+                stack.push(unsafe { ClosureHeader::read_payload_word(closure, field_idx) });
                 pc += 2;
             }
             UnpackCons => {
-                let closure = NonNull::new(regs.ptr as *mut Closure).unwrap();
-                let n = unsafe { closure.as_ref().get_payload_count() };
-                for idx in (0..n).rev() {
-                    stack.push(unsafe { Closure::read_payload_word(closure, idx) });
+                let closure = ClosurePtr::new(regs.ptr as *mut ClosureHeader).unwrap();
+                let cons = unsafe { ConsClosure::from_raw_ptr(closure) };
+                for &field in cons.fields.iter().rev() {
+                    stack.push(field);
                 }
                 pc += 1;
             }
@@ -116,16 +115,19 @@ pub(crate) fn run(code_region: &Vec<usize>, static_mem_region: &Vec<usize>) {
 
             // heap & closure allocation --->>
             HeapAllocClosure => {
-                // todo: allocate Closure using InfoTable at `code_region[pc + 1]` and push addr
+                // todo: allocate closure using `CommonClosureInfo` at `code_region[pc + 1]` and push addr
                 todo!();
             }
             PopulateClosure => {
-                let closure_offset = code_region[pc + 1] as isize;
+                let closure_offset = code_region[pc + 1];
                 let field_idx = code_region[pc + 2];
                 let val = stack.pop();
-                let closure =
-                    NonNull::new(stack.get_offset_to_sp(closure_offset) as *mut Closure).unwrap();
-                unsafe { Closure::write_payload_word(closure, field_idx, val) };
+                assert!(closure_offset < stack.len(), "stack offset out of bounds");
+                let closure = ClosurePtr::new(
+                    stack.get_offset_to_sp(closure_offset as isize) as *mut ClosureHeader
+                )
+                .unwrap();
+                unsafe { ClosureHeader::write_payload_word(closure, field_idx, val) };
                 pc += 3;
             }
             // <<--- heap & closure allocation
@@ -331,12 +333,13 @@ pub(crate) fn run(code_region: &Vec<usize>, static_mem_region: &Vec<usize>) {
             } // <<--- deferred (Bytes#)
         }
     }
+    regs
 }
 
 fn code_ptr_to_pc(code_region: &[usize], ptr: NonNull<usize>) -> usize {
-    let base = code_region.as_ptr() as usize;
-    let addr = ptr.as_ptr() as usize;
-    debug_assert!(addr >= base && (addr - base) % std::mem::size_of::<usize>() == 0);
+    let base = code_region.as_ptr().addr();
+    let addr = ptr.addr().get();
+    debug_assert!(addr >= base && (addr - base).is_multiple_of(std::mem::size_of::<usize>()));
     let pc = (addr - base) / std::mem::size_of::<usize>();
     debug_assert!(pc < code_region.len());
     pc
@@ -364,20 +367,4 @@ fn pop_two_f64(stack: &mut Stack) -> (f64, f64) {
     let b = f64::from_bits(stack.get_offset_to_sp(1) as u64);
     stack.pop_n(2);
     (a, b)
-}
-
-fn dispatch_by_frame_type(stack: &mut Stack) {
-    match unsafe { stack.top_frame_type() } {
-        StackFrameType::Application => {
-            todo!();
-        }
-        StackFrameType::Continuation => {
-            todo!();
-        }
-        StackFrameType::Update => {
-            todo!();
-        }
-        _ => {}
-    }
-    todo!();
 }
