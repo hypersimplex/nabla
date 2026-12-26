@@ -126,27 +126,33 @@ impl Stack {
     }
 }
 
-/// walk a downward-growing stack slice starting at `sp` (which points to a
-/// valid stack frame) and emits every live heap-pointer slot address until
-/// `StackFrameType::End`
+/// scan the stack to collect pointers into the heap
 pub(crate) unsafe fn visit_stack_slice_ptr_roots(
     mut cursor: &mut [usize],
     mut visit: impl FnMut(*mut usize),
 ) {
     while !cursor.is_empty() {
-        let info_ptr = NonNull::new(cursor[0] as *mut usize).unwrap();
+        let info_ptr = aligned_ptr(cursor[0]);
         let common_info = unsafe { CommonFrameInfo::from_raw_ptr(info_ptr) };
-        let frame_words = FRAME_INFO_HEADER_WORDS + common_info.num_payload_words();
 
-        let (frame_slice, next_cursor) = cursor.split_at_mut(frame_words);
-        unsafe {
-            common_info.visit_ptr_slots(&mut frame_slice[FRAME_INFO_HEADER_WORDS..], &mut visit)
+        let frame_words = if common_info.frame_type() == StackFrameType::Application {
+            let mut frame = unsafe { ApplicationFrame::from_mem(cursor) };
+            let words = frame.size_words();
+            frame.visit_ptr_slots(&mut visit);
+            words
+        } else {
+            let words = FRAME_INFO_HEADER_WORDS + common_info.num_payload_words();
+            unsafe {
+                common_info.visit_ptr_slots(&mut cursor[FRAME_INFO_HEADER_WORDS..words], &mut visit)
+            };
+            words
         };
 
         if common_info.frame_type() == StackFrameType::End {
             break;
         }
-        cursor = next_cursor;
+        // advance
+        cursor = &mut cursor[frame_words..];
     }
 }
 
@@ -447,18 +453,27 @@ impl<'a> TryFrom<&'a usize> for StackFrameType {
     }
 }
 
-/// the application frame needs to keep track of excess arguments
+/// stack application frame that is designed to hold remaining / excess
+/// arguments that are waiting to be applied in the future and also as storage
+/// for arguments across a GC cycle
 ///
-/// triggered by:
-/// - prior to function application, when there are excess arguments provided to the function;
-///   this is done at callsite by the caller via a helper function for the arity checking
+/// frame layout:
+///   -- header --
+///   sp[0]                : pointer to `ApplicationInfo` frame info table containing
+///                          `total_args` and payload pointer bitmaps
+///   sp[1]                : `rem_args` remaining unapplied args where
+///                          1 <= `rem_args` <= `total_args`
+///   -- variable length payload --
+///   sp[2 .. 2 + rem_args]: `rem_args` number of remaining arguments, ordered left-to-right
 ///
-/// actions:
-/// - push application frame containing:
-///   - excess arguments
+/// `rem_args` determines how many leading arguments have already been consumed
+/// (`consumed` = `total_args` - `rem_args`); the `i`-th remaining argument maps
+/// directly to bitmap bit `consumed` + `i`
+///
+/// additional notes --->>
 ///
 /// consumed by:
-/// - an eventual Return where the returned objection is a function / PAP finds
+/// - an eventual Return where the returned closure is a function / PAP finds
 ///   the application frame; we then perform the usual arity checking logic
 ///   which can possibly recursively trigger another application frame
 ///
@@ -466,7 +481,7 @@ impl<'a> TryFrom<&'a usize> for StackFrameType {
 ///   general logic of arity checking:
 ///   - if arity check finds exact number of arguments as what the closure expects:
 ///     - move arguments to be applied with function entry code, and pop the
-///       the application frame off the stack
+///       application frame off the stack
 ///   - if arity check finds undersaturation of arguments to the closure:
 ///     - create a partial application (PAP) closure on the heap;
 ///     - move all existing arguments of the application frame into the PAP's
@@ -476,25 +491,49 @@ impl<'a> TryFrom<&'a usize> for StackFrameType {
 ///     - adjust the application frame to encode only remaining arguments; prepare
 ///       the used arguments for function application depending on calling
 ///       convention and jump to the entry code of the function
+/// <<--- additional notes
 pub(crate) struct ApplicationFrame<'stack, 'info> {
     // zero-copy view of application frame info living in `'info` memory region
     app_info: ApplicationInfo<'info>,
 
-    // arguments
+    // remaining arguments
     args: &'stack mut [usize],
 }
 
 impl<'stack, 'info> ApplicationFrame<'stack, 'info> {
+    // `+1` for the `rem_args` slot
+    pub const HEADER_WORDS: usize = FRAME_INFO_HEADER_WORDS + 1;
+
+    pub fn push_header(stack: &mut Stack, app_info: usize, rem_args: usize) {
+        stack.insert_below(0, &[app_info, rem_args]);
+    }
+    pub fn insert_header_below(
+        stack: &mut Stack,
+        keep_args: usize,
+        app_info: usize,
+        rem_args: usize,
+    ) {
+        stack.insert_below(keep_args, &[app_info, rem_args]);
+    }
+    pub fn pop_header(stack: &mut Stack) -> (usize, usize) {
+        let app_info = stack.get_offset_to_sp(0);
+        let rem_args = stack.get_offset_to_sp(1);
+        stack.pop_n(Self::HEADER_WORDS);
+        (app_info, rem_args)
+    }
+
     pub unsafe fn from_mem(mem: &'stack mut [usize]) -> Self {
-        assert!(mem.len() >= FRAME_INFO_HEADER_WORDS);
-        let (header, rest) = mem.split_at_mut(FRAME_INFO_HEADER_WORDS);
-        let app_info_ptr = NonNull::new(header[0] as *mut usize).unwrap();
+        assert!(mem.len() >= Self::HEADER_WORDS);
+        let (header, rest) = mem.split_at_mut(Self::HEADER_WORDS);
+        let app_info_ptr = aligned_ptr(header[0]);
         let app_info = unsafe { ApplicationInfo::from_raw_ptr(app_info_ptr) };
-        let num_args = app_info.get_num_args();
-        assert!(num_args <= rest.len());
+        let rem_args = header[1];
+        let total_args = app_info.get_num_args();
+        assert!(rem_args > 0 && rem_args <= total_args);
+        assert!(rem_args <= rest.len());
         Self {
             app_info,
-            args: &mut rest[0..num_args],
+            args: &mut rest[0..rem_args],
         }
     }
     pub fn app_info(&self) -> &ApplicationInfo<'info> {
@@ -507,12 +546,26 @@ impl<'stack, 'info> ApplicationFrame<'stack, 'info> {
         self.args
     }
     pub fn size_words(&self) -> usize {
-        FRAME_INFO_HEADER_WORDS + self.args.len()
+        Self::HEADER_WORDS + self.args.len()
+    }
+    /// visits pointers in the payload
+    pub fn visit_ptr_slots(&mut self, mut visit: impl FnMut(*mut usize)) {
+        // use of `consumed` to skip over already consumed arguments since
+        // this frame info table is shared/reused by all application frames
+        // and the original total_args remains so we adjust this by calculating
+        // the already consumed slots to the get remaining slots
+        let consumed = self.app_info.get_num_args() - self.args.len();
+        for (i, slot) in self.args.iter_mut().enumerate() {
+            if self.app_info.bitmap_idx_is_ptr(consumed + i) {
+                visit(slot as *mut usize);
+            }
+        }
     }
 }
 
 /// layout:
-///   [0..3 + num_bitmaps] : CommonFrameInfo (where num_payload_words = num_args)
+///   [0..3 + num_bitmaps] : CommonFrameInfo where semantically for Application:
+///                          num_payload_words = total number of args
 pub(crate) struct ApplicationInfo<'info> {
     common_info: CommonFrameInfo<'info>,
 }
@@ -527,6 +580,7 @@ impl<'info> ApplicationInfo<'info> {
     pub fn common_info(&self) -> &CommonFrameInfo<'info> {
         &self.common_info
     }
+    /// returns total number of arguments
     pub fn get_num_args(&self) -> usize {
         self.common_info.num_payload_words()
     }
@@ -585,7 +639,7 @@ impl<'stack, 'info> ContinuationFrame<'stack, 'info> {
     pub unsafe fn from_mem(mem: &'stack mut [usize]) -> Self {
         assert!(mem.len() >= FRAME_INFO_HEADER_WORDS);
         let (header, rest) = mem.split_at_mut(FRAME_INFO_HEADER_WORDS);
-        let cont_info_ptr = NonNull::new(header[0] as *mut usize).unwrap();
+        let cont_info_ptr = aligned_ptr(header[0]);
         let cont_info = unsafe { ContinuationInfo::from_raw_ptr(cont_info_ptr) };
         let num_vars = cont_info.get_num_local_env_vars();
         assert!(rest.len() >= num_vars);
