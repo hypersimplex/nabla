@@ -25,6 +25,12 @@ use std::ptr::NonNull;
 
 use crate::runtime::gc;
 
+pub(crate) fn aligned_ptr<T>(word: usize) -> NonNull<T> {
+    NonNull::new(word as *mut T)
+        .filter(|p| p.is_aligned())
+        .expect("expected non-null aligned pointer")
+}
+
 /// unified stack for STG
 /// for now reserve max size of stack up front
 const SZ_WORDS_STACK: usize = 1usize << 23; // 64 MiB, 64-bit size word
@@ -68,6 +74,25 @@ impl Stack {
         // stack grows downward, so sliding shrinks the stack upward
         self.sp += drop as isize;
     }
+    /// insert `words` below current top `keep` words on the stack
+    ///
+    /// before:
+    ///   sp -> [ top_0 .. top_{keep-1} | remaining... ]
+    /// after:
+    ///   sp -> [ top_0 .. top_{keep-1} | words[0..n] | remaining... ]
+    ///
+    /// useful for inserting frame header in front of existing arguments
+    /// on top of the stack
+    pub fn insert_below(&mut self, keep: usize, words: &[usize]) {
+        let n = words.len();
+        assert!(keep <= self.len(), "stack underflow");
+        assert!(self.sp >= n as isize, "not enough space in stack");
+        let old_sp = self.sp as usize;
+        let new_sp = old_sp - n;
+        self.mem.copy_within(old_sp..old_sp + keep, new_sp);
+        self.mem[new_sp + keep..old_sp + keep].copy_from_slice(words);
+        self.sp = new_sp as isize;
+    }
     pub fn get_offset_to_sp(&self, offset: isize) -> usize {
         let idx = self.sp + offset;
         assert!(idx >= 0 && idx < SZ_WORDS_STACK as isize);
@@ -78,7 +103,7 @@ impl Stack {
     }
     pub unsafe fn top_frame_type(&self) -> StackFrameType {
         assert!(self.sp < SZ_WORDS_STACK as isize, "stack is empty");
-        let info_ptr = NonNull::new(self.mem[self.sp as usize] as *mut usize).unwrap();
+        let info_ptr = aligned_ptr(self.mem[self.sp as usize]);
         unsafe { CommonFrameInfo::frame_type_from_raw_ptr(info_ptr) }
     }
     /// user need to make sure that the operation is valid, eg: EndFrame is
