@@ -772,9 +772,14 @@ pub(crate) struct EndFrame<'info> {
 }
 
 impl<'info> EndFrame<'info> {
+    pub fn push(stack: &mut Stack) {
+        stack.push_frame(FRAME_INFO_HEADER_WORDS, |frame| {
+            frame[0] = EndInfo::static_addr().as_ptr().expose_provenance();
+        });
+    }
     pub unsafe fn from_mem(mem: &[usize]) -> Self {
         assert!(mem.len() >= FRAME_INFO_HEADER_WORDS);
-        let end_info_ptr = NonNull::new(mem[0] as *mut usize).unwrap();
+        let end_info_ptr = aligned_ptr(mem[0]);
         let end_info = unsafe { EndInfo::from_raw_ptr(end_info_ptr) };
         Self { end_info }
     }
