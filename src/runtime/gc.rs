@@ -4,8 +4,8 @@
 //! - alignment: accepts `layout.align() <= WORD_ALIGN` (all allocations are
 //!   `WORD_ALIGN`-aligned) and rejects `> WORD_ALIGN`; todo: lift this restriction
 //!
-//! - layout: GC-traced objects must begin with `#[repr(C)]` [`NodeInfo`]
-//!   (unrooted `Box`/`Vec` scratch allocations overwrite the header and must not be rooted)
+//! - layout: GC-traced objects must begin with a `TyObj: ManagedObj` header
+//!   (currently for example: `#[repr(C)]` [`NodeInfo`] or STG `ClosureHeader`)
 //!
 //! - user is expected to use methods for root tracking & collection:
 //!   `add_to_roots_addr`/`add_root_ptr`
@@ -16,7 +16,8 @@
 //! - trigger GC recycle only at safe points of the program (design runtime for this)
 //! - currently not thread-safe
 //! - needs to be further changed for low-impedance integration with the STG runtime
-//!   - [TODO] change to scan over bitmap words for detecting which parts of payload are pointers
+//!   - bitmap scanning for pointers is supported via `ManagedObj` for STG `ClosureHeader`
+//!   - [TODO] replace external `worklist` `Vec` with pointer based scanning
 use std::alloc::{AllocError, Allocator, Global, Layout};
 use std::cell::Cell;
 use std::mem::{ManuallyDrop, align_of, size_of};
@@ -38,6 +39,8 @@ pub(crate) trait ManagedObj {
     unsafe fn get_payload_ptr_field(node: NonNull<Self>, idx: usize) -> Option<*mut *mut u8>;
 }
 
+/// todo: possibly remove this since this is for preliminary prototyping of the GC impl.
+///
 /// header at the start of every GC-traced object
 ///
 /// object layout: `[NodeInfo | pointer fields (num_ptrs words) | non-pointer data]`
@@ -246,7 +249,7 @@ impl<TyObj: ManagedObj, A: Allocator> GC<TyObj, A> {
     /// - `*pointer_field` must be one of:
     ///   - `0` (null)
     ///   - an address outside of mem slab (which is left untouched / not applicable for copying)
-    ///   - start address of a live `NodeInfo`-headed object allocated in this GC
+    ///   - start address of a live `TyObj`-headed object allocated in this GC
     ///     with valid meta data
     #[cfg_attr(not(test), expect(dead_code, reason = "WIP GC root registration API"))]
     pub unsafe fn add_to_roots_addr(&mut self, pointer_field: *mut usize) {
@@ -268,6 +271,10 @@ impl<TyObj: ManagedObj, A: Allocator> GC<TyObj, A> {
         self.roots.clear();
     }
 
+    /// scans payload indices in ascending order: [0..get_num_payload())
+    ///
+    /// `PAPClosure` relies on this order to forward `func` before reading
+    /// `FunInfo::param_is_ptr`
     pub fn recycle(&mut self) {
         self.alloc_bytes.set(0);
         self.current_space = 1 - self.current_space;
@@ -358,6 +365,13 @@ impl<TyObj: ManagedObj, A: Allocator> GC<TyObj, A> {
         }
         self.worklist.push(dest.cast::<TyObj>());
         dest
+    }
+
+    /// allocates `n_words` number of uninitialized, word-aligned slots;
+    /// caller must initialize `TyObj` header and ptr slots before `recycle()`
+    pub fn alloc_words(&self, n_words: usize) -> Result<NonNull<usize>, AllocError> {
+        let num_bytes = n_words.checked_mul(size_of::<usize>()).ok_or(AllocError)?;
+        Ok(self.alloc_raw(num_bytes)?.cast::<usize>())
     }
 
     // allocate from current half space with uniform WORD_ALIGN alignment
