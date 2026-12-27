@@ -1268,6 +1268,22 @@ impl ClosureHeader {
             info_or_fwd: info_addr,
         }
     }
+    /// create a heap slot with `ClosureHeader::new(info_addr)` and
+    /// `num_payload_words` payload slots
+    ///
+    /// `slot` must point to at least `ClosureHeader::WORDS + num_payload_words`
+    /// writable words
+    pub unsafe fn init_zeroed(
+        slot: NonNull<usize>,
+        info_addr: NonNull<usize>,
+        num_payload_words: usize,
+    ) -> ClosurePtr {
+        unsafe {
+            slot.cast::<Self>().as_ptr().write(Self::new(info_addr));
+            std::ptr::write_bytes(slot.add(Self::WORDS).as_ptr(), 0, num_payload_words);
+        }
+        slot.cast()
+    }
     pub fn is_forwarded(&self) -> bool {
         (self.info_or_fwd.addr().get() & Self::FWD_TAG_BIT) != 0
     }
