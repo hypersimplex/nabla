@@ -1209,10 +1209,25 @@ impl IndirectionClosure {
         std::mem::size_of::<Self>() / std::mem::size_of::<usize>() - ClosureHeader::WORDS;
 }
 
-/// PAPClosureHeader is an extension to ClosureHeader with additional suffix fields
+/// PAPClosureHeader is an extension of ClosureHeader
 ///
-/// PAPClosure is prefixed by this header followed by `n_args_applied`
-/// arguments
+/// layout:
+///   0 (ClosureHeader)    : PAPInfo::static_addr()
+///   1 (payload idx 0)    : arity_remaining (> 0)
+///   2 (payload idx 1)    : n_args_applied  (> 0)
+///   3 (payload idx 2)    : func: FunClosurePtr
+///   4 .. 4+n_args_applied: applied_args[0..n_args_applied] as per FunInfo::param_bitmaps
+///
+/// notes:
+/// - `func` is a `FunClosure`, not another `PAP`; when undersaturating an
+///   existing PAP, copies its `applied_args` followed by the newly supplied
+///   args into a fresh `PAP` with same underlying `FunClosure` where::
+///   n_args_applied + arity_remaining == arity
+///
+/// - ordering of payload for GC: `func` needs to be evacuated to to-space before
+///   remaining payload (calling of PAPClosure::gc_payload_ptr_field) since
+///   acessing the pointer/non-pointer information requires accessing the
+///   underlying func's closure header instead of current object's closure header
 #[repr(C)]
 #[derive(Debug)]
 pub(crate) struct PAPClosureHeader {
@@ -1231,7 +1246,16 @@ pub(crate) struct PAPClosureHeader {
 
 impl PAPClosureHeader {
     pub const WORDS: usize = std::mem::size_of::<Self>() / std::mem::size_of::<usize>();
+    const FIXED_PAYLOAD_WORDS: usize = Self::WORDS - ClosureHeader::WORDS;
+    const FUNC_PAYLOAD_IDX: usize =
+        std::mem::offset_of!(Self, func) / std::mem::size_of::<usize>() - ClosureHeader::WORDS;
 }
+
+const _: () = assert!(
+    PAPClosureHeader::WORDS == 4
+        && PAPClosureHeader::FUNC_PAYLOAD_IDX == 2
+        && PAPClosureHeader::FUNC_PAYLOAD_IDX < PAPClosureHeader::FIXED_PAYLOAD_WORDS
+);
 
 /// expose common functionalities for all closures
 impl ClosureHeader {
