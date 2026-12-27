@@ -675,8 +675,8 @@ impl<'stack, 'info> ContinuationFrame<'stack, 'info> {
 /// consumed by:
 /// - a return; read address of the thunk and overwrite the thunk with an
 ///   indirection closure (code jumps to the target closure of evaluated result)
-/// layout on the stack:
-///   [0] : pointer to contiguous `UpdateInfo` layout in `'info` memory region
+/// layout:
+///   [0] : pointer to `UpdateInfo` frame info table in `'info` memory region
 ///   [1] : address to the updatable closure (thunk) on the heap
 pub(crate) struct UpdateFrame<'stack, 'info> {
     // zero-copy view of update frame info living in `'info` memory region
@@ -687,10 +687,19 @@ pub(crate) struct UpdateFrame<'stack, 'info> {
 }
 
 impl<'stack, 'info> UpdateFrame<'stack, 'info> {
+    pub const WORDS: usize = FRAME_INFO_HEADER_WORDS + 1;
+
+    /// push a UpdateFrame onto the stack
+    pub fn push(stack: &mut Stack, thunk: ClosurePtr) {
+        stack.push_frame(Self::WORDS, |frame| {
+            frame[0] = UpdateInfo::static_addr().as_ptr().expose_provenance();
+            frame[1] = thunk.as_ptr().expose_provenance();
+        });
+    }
     pub unsafe fn from_mem(mem: &'stack mut [usize]) -> Self {
-        assert!(mem.len() >= FRAME_INFO_HEADER_WORDS + 1);
+        assert!(mem.len() >= Self::WORDS);
         let (header, rest) = mem.split_at_mut(FRAME_INFO_HEADER_WORDS);
-        let update_info_ptr = NonNull::new(header[0] as *mut usize).unwrap();
+        let update_info_ptr = aligned_ptr(header[0]);
         let update_info = unsafe { UpdateInfo::from_raw_ptr(update_info_ptr) };
         let addr_updatable_closure = &mut rest[0];
         Self {
@@ -708,7 +717,7 @@ impl<'stack, 'info> UpdateFrame<'stack, 'info> {
         self.addr_updatable_closure
     }
     pub fn size_words(&self) -> usize {
-        FRAME_INFO_HEADER_WORDS + 1
+        Self::WORDS
     }
 }
 
