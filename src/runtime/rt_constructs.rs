@@ -1475,6 +1475,48 @@ pub(crate) struct PAPClosure<'heap> {
 }
 
 impl<'heap> PAPClosure<'heap> {
+    /// utility function to compute total words including the ClosureHeader word
+    /// used when initializing space in the heap for the PAPClosure
+    pub fn total_words(n_args_applied: usize) -> usize {
+        PAPClosureHeader::WORDS + n_args_applied
+    }
+    /// utility function to create a `PAPClosure` on the heap starting at
+    /// address `slot` with `applied_args = [old_args.., new_args..]` where
+    /// new_args are obtained by calling `next_new_arg()` `n_new_args` times
+    ///
+    /// `slot` must be large enough, having at least
+    /// `Self::total_words(old_args.len() + n_new_args)` writable words
+    ///
+    /// `func` must point to a valid `FunClosure` with
+    /// old_args.len() + n_new_args + arity_remaining == fun.info.arity()
+    pub unsafe fn init_in_place(
+        slot: NonNull<usize>,
+        func: FunClosurePtr,
+        arity_remaining: usize,
+        old_args: &[usize],
+        n_new_args: usize,
+        mut next_new_arg: impl FnMut() -> usize,
+    ) -> ClosurePtr {
+        debug_assert!(arity_remaining > 0);
+        let n_args_applied = old_args.len() + n_new_args;
+        debug_assert!(n_args_applied > 0);
+        unsafe {
+            slot.cast::<PAPClosureHeader>()
+                .as_ptr()
+                .write(PAPClosureHeader {
+                    header: ClosureHeader::new(PAPInfo::static_addr()),
+                    arity_remaining,
+                    n_args_applied,
+                    func,
+                });
+            let args_dst = slot.add(PAPClosureHeader::WORDS).as_ptr();
+            std::ptr::copy_nonoverlapping(old_args.as_ptr(), args_dst, old_args.len());
+            for i in 0..n_new_args {
+                args_dst.add(old_args.len() + i).write(next_new_arg());
+            }
+        }
+        slot.cast()
+    }
     pub unsafe fn from_raw_ptr(ptr: ClosurePtr) -> Self {
         debug_assert_eq!(unsafe { (*ptr.as_ptr()).closure_type() }, TyClosure::PAP);
         let pap = ptr.cast::<PAPClosureHeader>();
@@ -1487,6 +1529,7 @@ impl<'heap> PAPClosure<'heap> {
             applied_args,
         }
     }
+    /// this excludes the ClosureHeader
     unsafe fn gc_payload_words(header: &ClosureHeader) -> usize {
         let pap = unsafe { &*(header as *const ClosureHeader).cast::<PAPClosureHeader>() };
         PAPClosureHeader::FIXED_PAYLOAD_WORDS + pap.n_args_applied
