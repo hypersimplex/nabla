@@ -1328,17 +1328,25 @@ impl gc::ManagedObj for ClosureHeader {
         self.info_or_fwd = NonNull::without_provenance(tagged);
     }
     fn get_num_payload(&self) -> usize {
-        // [todo] for PAP: stores dynamic payload length in `PAPClosureHeader`
-        debug_assert_ne!(self.closure_type(), TyClosure::PAP);
-        unsafe { CommonClosureInfo::num_payload_words_from_raw_ptr(self.info_addr()) }
+        // this divergence due to PAP's dynamic payload length info not stored in CommonClosureInfo
+        if self.closure_type() == TyClosure::PAP {
+            unsafe { PAPClosure::gc_payload_words(self) }
+        } else {
+            unsafe { CommonClosureInfo::num_payload_words_from_raw_ptr(self.info_addr()) }
+        }
     }
     fn get_obj_sz_bytes(&self) -> usize {
         (Self::WORDS + self.get_num_payload()) * std::mem::size_of::<usize>()
     }
     unsafe fn get_payload_ptr_field(this: ClosurePtr, idx: usize) -> Option<*mut *mut u8> {
-        // [todo] for PAP: use `PAPClosureHeader::func`'s `FunInfo` for scanning pointers
+        // divergence due to PAP's pointer info not stored in its info table but
+        // in the underlying func's info table + offset indexing for the
+        // already applied arguments stored in tche PAP's payload + accounting for
+        // additional fixed header fields in PAP
+        if unsafe { this.as_ref().closure_type() } == TyClosure::PAP {
+            return unsafe { PAPClosure::gc_payload_ptr_field(this, idx) };
+        }
         let info = unsafe { CommonClosureInfo::from_raw_ptr(this.as_ref().info_addr()) };
-        debug_assert_ne!(info.closure_type(), TyClosure::PAP);
         if !info.bitmap_idx_is_ptr(idx) {
             return None;
         }
@@ -1478,6 +1486,24 @@ impl<'heap> PAPClosure<'heap> {
             header,
             applied_args,
         }
+    }
+    unsafe fn gc_payload_words(header: &ClosureHeader) -> usize {
+        let pap = unsafe { &*(header as *const ClosureHeader).cast::<PAPClosureHeader>() };
+        PAPClosureHeader::FIXED_PAYLOAD_WORDS + pap.n_args_applied
+    }
+    unsafe fn gc_payload_ptr_field(this: ClosurePtr, idx: usize) -> Option<*mut *mut u8> {
+        let is_ptr = match idx {
+            i if i < PAPClosureHeader::FUNC_PAYLOAD_IDX => false, // these fields in PAPClosureHeader are not pointers
+            PAPClosureHeader::FUNC_PAYLOAD_IDX => true,           // func address is a pointer
+            _ => {
+                // query for pointer/non-pointer of already supplied arguments
+                let pap = unsafe { this.cast::<PAPClosureHeader>().as_ref() };
+                let fun_hdr = unsafe { pap.func.cast::<ClosureHeader>().as_ref() };
+                let fun_info = unsafe { FunInfo::from_raw_ptr(fun_hdr.info_addr()) };
+                fun_info.param_is_ptr(idx - PAPClosureHeader::FIXED_PAYLOAD_WORDS)
+            }
+        };
+        is_ptr.then(|| unsafe { ClosureHeader::payload_word_ptr(this, idx) }.cast::<*mut u8>())
     }
 }
 
