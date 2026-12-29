@@ -156,9 +156,7 @@ pub(crate) unsafe fn visit_stack_slice_ptr_roots(
     }
 }
 
-/// [todo]
-/// used for return convention of STG, where
-/// it stores the value from the return
+/// using convention of the STG runtime, value from return is stored here
 pub(crate) struct Registers {
     pub prim_i64: i64,
     pub prim_f64: f64,
