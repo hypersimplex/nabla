@@ -1781,3 +1781,7 @@ impl TryFrom<usize> for ByteCode {
 //
 // for tail transfer: pop locals and emit one of: Apply/ EnterClosure / ReturnAddr
 // depending on the expr in the body of the closure
+
+#[cfg(test)]
+#[path = "rt_constructs_tests.rs"]
+mod rt_constructs_tests;
