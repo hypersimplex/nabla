@@ -117,7 +117,7 @@ impl<'code, 'stack, 'heap> Vm<'code, 'stack, 'heap> {
         }
     }
 
-    fn exec(mut self) -> () {
+    fn exec(&mut self) -> () {
         let mut pc = 0;
         loop {
             let word = self.code[pc];
@@ -797,3 +797,7 @@ fn code_ptr_to_pc(code_region: &[usize], ptr: NonNull<usize>) -> usize {
     );
     unsafe { raw.offset_from_unsigned(range.start) }
 }
+
+#[cfg(test)]
+#[path = "vm_tests.rs"]
+mod vm_tests;
