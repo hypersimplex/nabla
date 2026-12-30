@@ -1,5 +1,6 @@
-//! [WIP] runtime constructs
-//! need to consider:
+//! this file contains some internal constructs for the runtime
+//!
+//! [WIP] need to consider:
 //! - stack item layout
 //! - heap region
 //! - closure layout
@@ -9,16 +10,16 @@
 //! - PAP closure
 //! - co-design and modify GC interface
 //! - byte code design
-//! - interpreter
 //!
 //! calling convention:
-//! - desirable to have register-based calling convention, but
-//!   we can start with stack based convention as MVP since
-//!   register based convention needs a little bit more work
-//! - we will use a convention for return where the value is
-//!   returned via a dedicated register
-//! - we will use apply/eval convention: call site takes care
-//!   of arity checking when calling function/closure
+//! - registers for closure applications
+//! - stack for STG frames
+//! - we will use a convention for return where the value is returned via a
+//!   dedicated register regs[0]; it is also the active closure on entry
+//! - regs[1..] holds arguments for applications, and also holds live vars
+//!   used by continuations
+//! - we will use apply/eval convention: call site takes care of arity checking
+//!   when calling function/closure
 #![expect(dead_code, reason = "WIP STG runtime constructs")]
 
 use std::ptr::NonNull;
@@ -74,7 +75,7 @@ impl Stack {
         // stack grows downward, so sliding shrinks the stack upward
         self.sp += drop as isize;
     }
-    /// insert `words` below current top `keep` words on the stack
+    /// insert words below current top keep words on the stack
     ///
     /// before:
     ///   sp -> [ top_0 .. top_{keep-1} | remaining... ]
@@ -117,7 +118,7 @@ impl Stack {
         let start = self.sp as usize;
         f(&mut self.mem[start..start + n_words]);
     }
-    /// Walks stacked frames starting at `sp` (which must point to a valid stack
+    /// Walks stacked frames starting at sp (which must point to a valid stack
     /// frame at GC safepoints) and emits every live heap-pointer slot address.
     pub unsafe fn visit_frame_ptr_roots(&mut self, visit: impl FnMut(*mut usize)) {
         unsafe {
@@ -156,24 +157,33 @@ pub(crate) unsafe fn visit_stack_slice_ptr_roots(
     }
 }
 
-/// using convention of the STG runtime, value from return is stored here
-pub(crate) struct Registers {
-    pub prim_i64: i64,
-    pub prim_f64: f64,
-    pub ptr: usize,
-}
+/// virtual registers for active block locals, arguments, and return values
+/// todo: configure this size and let compiler handle spilling to a dedicated
+/// frame on the stack, but we'll use a practically large enough size for MVP
+pub(crate) const NUM_REGS: usize = 128;
 
-impl Registers {
+pub(crate) struct Regs(pub [usize; NUM_REGS]);
+
+impl Regs {
     pub fn new() -> Self {
-        Self {
-            prim_i64: 0i64,
-            prim_f64: 0f64,
-            ptr: 0usize,
-        }
+        Self([0; NUM_REGS])
     }
 }
 
-/// long-lived / static memory region
+impl std::ops::Deref for Regs {
+    type Target = [usize; NUM_REGS];
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Regs {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+/// static memory region for long lived objects
 pub(crate) struct MemStatic(pub Vec<u8>);
 
 /// Each bit in the word encodes if its associated payload word is a pointer
@@ -192,7 +202,7 @@ impl PtrBitMap {
         unsafe { std::slice::from_raw_parts(words.as_ptr().cast::<Self>(), words.len()) }
     }
     /// provide the `visit` function with all addresses of pointer slots
-    /// in `slots` region based on pointer bitmaps where the `slots` region
+    /// in `slots` region based on pointer bitmaps, where the `slots` region
     /// is intended to be part of the stack frame payload region that is
     /// associated with the pointer bitmaps
     pub unsafe fn visit_ptr_slots(
@@ -336,7 +346,7 @@ impl<'a> CommonFrameInfo<'a> {
 ///   [3 + num_bitmaps]                                          : num_cont_code_addrs: usize
 ///   [4 + num_bitmaps .. 4 + num_bitmaps + num_cont_code_addrs] : cont_code_addrs[num_cont_code_addrs]
 ///
-///   where `num_bitmaps = ceil(num_local_env_vars_stack / PtrBitMap::BITS)`.
+///   where num_bitmaps = ceil(num_local_env_vars_stack / PtrBitMap::BITS).
 pub(crate) struct ContinuationInfo<'a> {
     // a view of common frame data
     common_info: CommonFrameInfo<'a>,
@@ -457,16 +467,17 @@ impl<'a> TryFrom<&'a usize> for StackFrameType {
 ///
 /// frame layout:
 ///   -- header --
-///   sp[0]                : pointer to `ApplicationInfo` frame info table containing
+///   sp[0]                : pointer to ApplicationInfo frame info table containing
 ///                          `total_args` and payload pointer bitmaps
 ///   sp[1]                : `rem_args` remaining unapplied args where
-///                          1 <= `rem_args` <= `total_args`
+///                          1 <= rem_args <= total_args
 ///   -- variable length payload --
-///   sp[2 .. 2 + rem_args]: `rem_args` number of remaining arguments, ordered left-to-right
+///   sp[2 .. 2 + rem_args]: rem_args number of remaining arguments, ordered left-to-right
 ///
-/// `rem_args` determines how many leading arguments have already been consumed
-/// (`consumed` = `total_args` - `rem_args`); the `i`-th remaining argument maps
-/// directly to bitmap bit `consumed` + `i`
+/// rem_args determines how many leading arguments have already been consumed
+/// (n_consumed = total_args - rem_args); the i-th remaining argument maps
+/// directly to bitmap bit `n_consumed + i` where n_consumed accounts for the bit
+/// offset in the pointer bitmap words
 ///
 /// additional notes --->>
 ///
@@ -491,7 +502,7 @@ impl<'a> TryFrom<&'a usize> for StackFrameType {
 ///       convention and jump to the entry code of the function
 /// <<--- additional notes
 pub(crate) struct ApplicationFrame<'stack, 'info> {
-    // zero-copy view of application frame info living in `'info` memory region
+    // zero-copy view of application frame info living in 'info memory region
     app_info: ApplicationInfo<'info>,
 
     // remaining arguments
@@ -499,7 +510,7 @@ pub(crate) struct ApplicationFrame<'stack, 'info> {
 }
 
 impl<'stack, 'info> ApplicationFrame<'stack, 'info> {
-    // `+1` for the `rem_args` slot
+    // +1 for the rem_args slot
     pub const HEADER_WORDS: usize = FRAME_INFO_HEADER_WORDS + 1;
 
     pub fn push_header(stack: &mut Stack, app_info: usize, rem_args: usize) {
@@ -599,12 +610,13 @@ impl<'info> ApplicationInfo<'info> {
 }
 
 /// This needs to store information of addresses to continuation code
-/// corresponding to alternatives of a case expression;
+/// corresponding to alternatives of a case expression.
+///
 /// This also needs to store information of captured local variables that are
 /// used by continuations (including encoding which one are pointers).
 ///
-/// We can encode the layout information of code entry points and live variables
-/// using an indirection to a continuation info table which can be
+/// The layout information of code entry points and live variables
+/// is obtained via an indirection to a continuation info table which can be
 /// stored in static lifetime memory region.
 ///
 /// Dynamic runtime values of the live variables and a pointer to the
@@ -614,16 +626,15 @@ impl<'info> ApplicationInfo<'info> {
 /// - start of evaluation of case expression
 ///
 /// actions:
-/// - push continuation frame containing:
+/// - push a continuation frame onto the stack containing:
 ///   - local env variables used by the continuation (determined at compile time)
-///     added to the stack
 ///   - address / pointer to continuation info table
 ///
 /// consumed by:
-/// - an eventual return to the continuation when the frame is popped
+/// - an eventual return to the continuation when the continuation frame is popped
 ///
 /// layout on the stack:
-///   [0] : pointer to contiguous `ContinuationInfo` layout in info memory
+///   [0] : pointer to contiguous ContinuationInfo layout in info memory
 ///   [1 .. 1 + n_vars] : captured live variables used by continuations
 pub(crate) struct ContinuationFrame<'stack, 'info> {
     // zero-copy view of continuation info living in another memory region
@@ -672,12 +683,13 @@ impl<'stack, 'info> ContinuationFrame<'stack, 'info> {
 ///
 /// consumed by:
 /// - a return; read address of the thunk and overwrite the thunk with an
-///   indirection closure (code jumps to the target closure of evaluated result)
+///   indirection closure (entering the thunk now jumps to the entry code of
+///   the target closure containing the evaluated result)
 /// layout:
-///   [0] : pointer to `UpdateInfo` frame info table in `'info` memory region
+///   [0] : pointer to UpdateInfo frame info table in 'info memory region
 ///   [1] : address to the updatable closure (thunk) on the heap
 pub(crate) struct UpdateFrame<'stack, 'info> {
-    // zero-copy view of update frame info living in `'info` memory region
+    // zero-copy view of update frame info living in 'info memory region
     update_info: UpdateInfo<'info>,
 
     // address to the updatable closure on the heap (stored on the stack)
@@ -724,7 +736,7 @@ static UPDATE_INFO_TABLE: [usize; FrameInfoCommonHeader::WORDS + 1] =
     [StackFrameType::Update as usize, DUMMY_ENTRY_CODE, 1, 0b1];
 
 /// layout:
-///   [0..4] : CommonFrameInfo (where num_payload_words = 1 for the thunk pointer)
+///   [0..4] : CommonFrameInfo (where semantically num_payload_words = 1 for the thunk pointer)
 pub(crate) struct UpdateInfo<'info> {
     common_info: CommonFrameInfo<'info>,
 }
@@ -760,12 +772,14 @@ impl<'info> UpdateInfo<'info> {
     }
 }
 
-/// sentinel frame pushed as the first item on the stack to mark stack termination
+/// sentinel frame pushed as the first item on the stack to mark stack
+/// termination to ease handling of the main interpreter loop (where
+/// we always expect a frame during normal operation)
 ///
 /// layout on the stack:
-///   [0] : pointer to contiguous `EndInfo` layout in `'info` memory region
+///   [0] : pointer to contiguous EndInfo layout in 'info memory region
 pub(crate) struct EndFrame<'info> {
-    // zero-copy view of end frame info living in `'info` memory region
+    // zero-copy view of end frame info living in 'info memory region
     end_info: EndInfo<'info>,
 }
 
@@ -841,11 +855,11 @@ struct ClosureInfoCommonHeader {
     // - interpreter mode:
     //   - code address for Fun saturated body / thunk body
     //   - placeholder for Cons / PAP / Blackhole / Indirection (VM does the
-    //     dispatch by `closure_type`)
+    //     dispatch by closure_type)
     // - native mode: need to have entry code pointers for all closure types
     entry_code_addr: NonNull<usize>,
 
-    // number of payload words immediately following `ClosureHeader`
+    // number of payload words immediately following ClosureHeader
     //
     // for PAP: ignore this field; the payload length is stored in the closure
     num_payload_words: usize,
@@ -940,13 +954,12 @@ impl<'a> CommonClosureInfo<'a> {
 /// specialization of info tables for different closure types --->>
 
 /// layout:
-///   CommonClosureInfo (contains `w_payload` bitmap words about free
-///     variables)
+///   CommonClosureInfo (contains `w_payload` bitmap words about free variables)
 ///   arity: usize
 ///   param: PtrBitMap[w_arg]
 ///
-///   where `w_payload` = ceil(num_free_vars / PtrBitMap::BITS)
-///         `w_arg`     = ceil(arity / PtrBitMap::BITS)
+///   where w_payload = ceil(num_free_vars / PtrBitMap::BITS)
+///         w_arg     = ceil(arity / PtrBitMap::BITS)
 pub(crate) struct FunInfo<'a> {
     // contains encoding of free variables
     // and these are stored in the closure after the closure header
@@ -1099,8 +1112,8 @@ impl<'a> ConsInfo<'a> {
 }
 
 // Indirection closure info table:
-// 1 payload word
-// 0b1 corresponding to bitmap encoding the pointer payload
+//   1 payload word
+//   0b1 corresponding to bitmap encoding the pointer payload
 // where the payload is the address of thunk's evaluated result
 //
 // this can be shared and thus made static lifetime
@@ -1159,24 +1172,24 @@ impl BlackholeInfo {
 
 /// we'll use uniform header at the start of every closure
 ///
-/// layout by `TyClosure`:
-///   - `Fun`:         [ClosureHeader | free_vars...]       (`FunClosureHeader` / `FunClosure`)
-///   - `Unevaluated`: [ClosureHeader | free_vars...]       (`ThunkClosure`, >= 1 word for Indirection)
-///   - `Cons`:        [ClosureHeader | fields...]          (`ConsClosure`, 0 words if nullary)
-///   - `Blackhole`:   [ClosureHeader | reserved]           (`BlackholeClosure`, 1 non-ptr word)
-///   - `Indirection`: [ClosureHeader | target ]            (`IndirectionClosure`)
-///   - `PAP`:         [PAPClosureHeader | applied_args...] (`PAPClosure`, `n_args_applied` words)
+/// layout by TyClosure:
+///   - Fun:         [ClosureHeader | free_vars...]       (FunClosureHeader / FunClosure)
+///   - Unevaluated: [ClosureHeader | free_vars...]       (ThunkClosure, >= 1 word for Indirection)
+///   - Cons:        [ClosureHeader | fields...]          (ConsClosure, 0 words if nullary)
+///   - Blackhole:   [ClosureHeader | reserved]           (BlackholeClosure, 1 non-ptr word)
+///   - Indirection: [ClosureHeader | target ]            (IndirectionClosure)
+///   - PAP:         [PAPClosureHeader | applied_args...] (PAPClosure, n_args_applied words)
 /// where PAPClosureHeader is an extension of ClosureHeader
 #[repr(transparent)]
 #[derive(Debug)]
 pub(crate) struct ClosureHeader {
     // bit tagging:
-    //   bit 0 == 0: `CommonClosureInfo` address
+    //   bit 0 == 0: CommonClosureInfo address
     //   bit 0 == 1: forwarding address (unmask bit 0) for GC
     info_or_fwd: NonNull<usize>,
 }
 
-/// starting address of a closure, typed by `ClosureHeader`;
+/// starting address of a closure, typed by ClosureHeader;
 /// the closure's remaining payload layout are described by the header
 pub(crate) type ClosurePtr = NonNull<ClosureHeader>;
 
@@ -1217,12 +1230,12 @@ impl IndirectionClosure {
 ///   4 .. 4+n_args_applied: applied_args[0..n_args_applied] as per FunInfo::param_bitmaps
 ///
 /// notes:
-/// - `func` is a `FunClosure`, not another `PAP`; when undersaturating an
-///   existing PAP, copies its `applied_args` followed by the newly supplied
-///   args into a fresh `PAP` with same underlying `FunClosure` where::
+/// - func is a FunClosure, not another PAP; when undersaturating an
+///   existing PAP, copies its applied_args followed by the newly supplied
+///   args into a fresh PAP with same underlying FunClosure where::
 ///   n_args_applied + arity_remaining == arity
 ///
-/// - ordering of payload for GC: `func` needs to be evacuated to to-space before
+/// - ordering of payload for GC: func needs to be evacuated to to-space before
 ///   remaining payload (calling of PAPClosure::gc_payload_ptr_field) since
 ///   acessing the pointer/non-pointer information requires accessing the
 ///   underlying func's closure header instead of current object's closure header
@@ -1237,8 +1250,8 @@ pub(crate) struct PAPClosureHeader {
     // count of already supplied arguments to the underlying function
     pub n_args_applied: usize,
 
-    // note: GC updates `func` before reading its param bitmap and scanning
-    // `applied_args` of PAPClosure
+    // note: GC updates func before reading its param bitmap and scanning
+    // applied_args of PAPClosure
     pub func: FunClosurePtr,
 }
 
@@ -1266,10 +1279,10 @@ impl ClosureHeader {
             info_or_fwd: info_addr,
         }
     }
-    /// create a heap slot with `ClosureHeader::new(info_addr)` and
-    /// `num_payload_words` payload slots
+    /// create a heap slot with ClosureHeader::new(info_addr) and
+    /// num_payload_words payload slots
     ///
-    /// `slot` must point to at least `ClosureHeader::WORDS + num_payload_words`
+    /// slot must point to at least ClosureHeader::WORDS + num_payload_words
     /// writable words
     pub unsafe fn init_zeroed(
         slot: NonNull<usize>,
@@ -1404,7 +1417,7 @@ impl<'heap, 'info> ThunkClosure<'heap, 'info> {
             free_vars,
         }
     }
-    /// Overwrite this thunk's header with `BlackholeInfo` in place, consuming the view.
+    /// Overwrite this thunk's header with BlackholeInfo in place, consuming the view.
     pub fn blackhole(self) {
         *self.header = ClosureHeader::new(BlackholeInfo::static_addr());
     }
@@ -1430,7 +1443,8 @@ impl<'heap> BlackholeClosure<'heap> {
         Self { indirection_slot }
     }
     /// consume self and overwrite with IndirectionClosure to evaluated result
-    pub fn update_to_indirection(self, target: ClosurePtr) -> &'heap mut IndirectionClosure {
+    pub fn overwrite_with_indirection(self, target: ClosurePtr) -> &'heap mut IndirectionClosure {
+        // note: MaybeUninit::write does not drop previous value
         self.indirection_slot.write(IndirectionClosure {
             header: ClosureHeader::new(IndirectionInfo::static_addr()),
             target,
@@ -1478,25 +1492,23 @@ impl<'heap> PAPClosure<'heap> {
     pub fn total_words(n_args_applied: usize) -> usize {
         PAPClosureHeader::WORDS + n_args_applied
     }
-    /// utility function to create a `PAPClosure` on the heap starting at
-    /// address `slot` with `applied_args = [old_args.., new_args..]` where
-    /// new_args are obtained by calling `next_new_arg()` `n_new_args` times
+    /// utility function to create a PAPClosure on the heap starting at
+    /// address slot with applied_args = [old_args.., new_args..]
     ///
-    /// `slot` must be large enough, having at least
-    /// `Self::total_words(old_args.len() + n_new_args)` writable words
+    /// slot must be large enough, having at least
+    /// Self::total_words(old_args.len() + new_args.len()) writable words
     ///
-    /// `func` must point to a valid `FunClosure` with
-    /// old_args.len() + n_new_args + arity_remaining == fun.info.arity()
+    /// func must point to a valid FunClosure with
+    /// old_args.len() + new_args.len() + arity_remaining == fun.info.arity()
     pub unsafe fn init_in_place(
         slot: NonNull<usize>,
         func: FunClosurePtr,
         arity_remaining: usize,
         old_args: &[usize],
-        n_new_args: usize,
-        mut next_new_arg: impl FnMut() -> usize,
+        new_args: &[usize],
     ) -> ClosurePtr {
         debug_assert!(arity_remaining > 0);
-        let n_args_applied = old_args.len() + n_new_args;
+        let n_args_applied = old_args.len() + new_args.len();
         debug_assert!(n_args_applied > 0);
         unsafe {
             slot.cast::<PAPClosureHeader>()
@@ -1509,9 +1521,11 @@ impl<'heap> PAPClosure<'heap> {
                 });
             let args_dst = slot.add(PAPClosureHeader::WORDS).as_ptr();
             std::ptr::copy_nonoverlapping(old_args.as_ptr(), args_dst, old_args.len());
-            for i in 0..n_new_args {
-                args_dst.add(old_args.len() + i).write(next_new_arg());
-            }
+            std::ptr::copy_nonoverlapping(
+                new_args.as_ptr(),
+                args_dst.add(old_args.len()),
+                new_args.len(),
+            );
         }
         slot.cast()
     }
@@ -1578,64 +1592,53 @@ impl<'heap, 'info> ClosureView<'heap, 'info> {
 
 /// VM opcodes
 ///
-/// dynamic runtime values are expected to be accessed via the stack/registers
-/// at runtime
+/// dynamic runtime values live in Regs; Stack holds only STG frames
+/// - no raw register<->stack move opcodes exist: the VM owns all stack
+///   transfers atomically through self-describing frames (PushContinuation,
+///   Apply, ReturnAddr, ReturnPrim) so sp[0] is always a valid frame
+///   header for GC
 ///
 /// using usize for simplicity for now
-/// [todo] encode op and some operands together in a word
-/// [todo/enhencement] change to register calling convention instead
+/// [todo] encode op and operands together in a word to minimize amount of instruction space
 #[repr(usize)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ByteCode {
-    // stack, environment & register moves --->>
+    // register & closure field moves --->>
 
-    // compile-time immediate operand: [val: i64] (inline 64-bit word in code_region)
-    PushIntImm = 0,
-    // compile-time immediate operand: [val: f64] (inline 64-bit word in code_region)
-    PushFloatImm,
-    // compile-time immediate operand: [addr: usize]
+    // compile-time immediate operands: [dst_reg, val: i64] (inline 64-bit word in code_region)
+    LoadIntImm = 0,
+
+    // compile-time immediate operands: [dst_reg, val: f64] (inline 64-bit word in code_region)
+    LoadFloatImm,
+
+    // compile-time immediate operands: [dst_reg, addr: usize]
     // eg: nullary Cons, constant applicative form
-    PushGlobal,
+    LoadGlobal,
 
-    // compile-time immediate operand: [sp_offset: usize]
-    // copy word at `sp[sp_offset]` onto top of stack
-    PushLocal,
-    // compile-time immediate operand: [field_idx: usize]
-    // push `payload[field_idx]` of closure in `regs.ptr`
-    PushClosureField,
-    // push fields of `Cons` in `regs.ptr` right-to-left (`field_0` at `sp[0]`)
+    // operands: [dst_reg, src_reg]
+    Mov,
+
+    // operands: [dst_reg, clos_reg, field_idx]
+    // read payload[field_idx] of Fun, Thunk, or Cons in regs[clos_reg]
+    LoadField,
+
+    // operands: [dst_base, src_reg]
+    // unpack fields of Cons in regs[src_reg] into regs[dst_base..dst_base + n_fields]
     UnpackCons,
 
-    // registers -> stack
-    // push closure address from `regs.ptr` onto the stack
-    PushRegPtr,
-    // push unboxed Int64# from `regs.prim_i64` onto the stack
-    PushRegInt,
-    // push unboxed Float64# from `regs.prim_f64` onto the stack
-    PushRegFloat,
-
-    // stack -> registers
-    PopRegPtr,
-    PopRegInt,
-    PopRegFloat,
-
-    // compile-time immediate operand: [n: usize]
-    PopN,
-    // compile-time immediate operands: [keep: usize, drop: usize]
-    // keep top `keep` words and drop `drop` older words beneath them (higher indices)
-    Slide,
-
-    // <<--- stack, environment & register moves
+    // <<--- register & closure field moves
 
     // heap & closure allocation --->>
 
     // can be triggered by let expression or non-nullary constructor application
     //
-    // compile-time immediate operand: [info_table_ptr: usize]
+    // operands: [dst_reg, info_table_ptr: usize]
     // identifying the info table for the closure
+    // allocates zero-initialized closure into regs[dst_reg]
     HeapAllocClosure,
-    // compile-time immediate operands: [closure_sp_offset: usize, field_idx: usize]
-    // pop value and write into `payload[field_idx]` of closure at `sp[closure_sp_offset]`
+
+    // operands: [clos_reg, field_idx, val_reg]
+    // write regs[val_reg] into payload[field_idx] of closure in regs[clos_reg]
     PopulateClosure,
 
     // <<--- heap & closure allocation
@@ -1644,19 +1647,26 @@ pub(crate) enum ByteCode {
 
     // used when case expression is encountered
     //
-    // compile-time immediate operand: [cont_info_ptr: usize]
+    // operands: [cont_info_ptr: usize, live_reg_0, ..., live_reg_{n_live - 1}]
     PushContinuation,
 
-    // pop target closure address from `sp[0]` into `regs.ptr`, then enter it:
+    // operands: [clos_reg]
+    // overwrite Unevaluated thunk in regs[clos_reg] with BlackholeInfo
+    // after the thunk prologue finishes reading its free_vars
+    Blackhole,
+
+    // enter closure in regs[src_reg]:
     // - follow Indirection / trap on Blackhole
     // - create UpdateFrame when a thunk is encountered
-    // - ReturnAddr when WHNF value (Cons, Fun, PAP) is encountered
+    // - dispatch ReturnClosure when WHNF value (Cons, Fun, PAP) is encountered
+    //
+    // operands: [src_reg]
     EnterClosure,
 
     // function call / application
     //
-    // stack on entry: [callee, arg_0, ..., arg_{n_args - 1}] where `callee` is at `sp[0]`
-    // pops `callee` into designated register `regs.ptr`
+    // VM stages arg_reg_0.. into regs[1..=n_args] via a tmp buffer (so the
+    // compiler need not solve parallel-move / swap cycles; capped at NUM_REGS - 1)
     // then checks arity via eval / apply:
     // - exact: enter function with exact arguments (no ApplicationFrame required)
     // - over: create an ApplicationFrame in order to store excess arguments
@@ -1666,17 +1676,21 @@ pub(crate) enum ByteCode {
     //
     // we store meta info about the excess arguments when a new ApplicationFrame is required;
     // this is used by the garbage collector for memory management
-    // (bitmaps are stored in `ApplicationInfo`, referenced by `ApplicationFrame`)
+    // (bitmaps are stored in ApplicationInfo, referenced by ApplicationFrame)
+    // (analogous to GHC's RTS stg_ap_* stubs; future native lowering expands
+    // Apply into parallel reg-to-reg moves into ABI arg regs + Sp stores + jmp)
     //
-    // compile-time immediate operands: [n_args: usize, app_info_ptr: usize]
+    // operands: [callee_reg, app_info_ptr: usize, arg_reg_0, ..., arg_reg_{n_args - 1}]
     Apply,
 
-    // pop closure address from `sp[0]` into `regs.ptr` and dispatch on top stack frame
+    // return WHNF closure in regs[src_reg] and dispatch on top stack frame
+    // operands: [src_reg]
     ReturnAddr,
-    // pop unboxed Int64# from `sp[0]` into `regs.prim_i64` and dispatch on top stack frame
-    ReturnInt,
-    // pop unboxed Float64# from `sp[0]` into `regs.prim_f64` and dispatch on top stack frame
-    ReturnFloat,
+
+    // return unboxed 64-bit word (Int64# / Float64#) in regs[src_reg] and
+    // dispatch on top stack frame
+    // operands: [src_reg]
+    ReturnPrim,
 
     // <<--- STG evaluation, application & returns
 
@@ -1684,12 +1698,15 @@ pub(crate) enum ByteCode {
 
     // compile-time immediate operand: [target_pc: usize]
     Jump,
-    // compile-time immediate operands: [imm_i64: i64, target_pc: usize]
-    // jump if `regs.prim_i64 == imm_i64`
+
+    // operands: [src_reg, imm_i64: i64, target_pc: usize]
+    // jump if regs[src_reg] as i64 == imm_i64
     BranchIfEqInt,
-    // compile-time immediate operands: [imm_f64_bits: f64, target_pc: usize]
-    // jump if `regs.prim_f64 == imm_f64`
+
+    // operands: [src_reg, imm_f64_bits: f64, target_pc: usize]
+    // jump if f64::from_bits(regs[src_reg]) == imm_f64
     BranchIfEqFloat,
+
     // error trap
     FailMatch,
 
@@ -1697,50 +1714,50 @@ pub(crate) enum ByteCode {
 
     // unboxed primops --->>
 
-    // unboxed Int64# arithmetic (pops operands, pushes result onto stack)
+    // unboxed Int64# arithmetic (binary: [dst_reg, lhs_reg, rhs_reg];
+    // unary Int64Neg: [dst_reg, src_reg])
     Int64Add,
     Int64Sub,
     Int64Mul,
     Int64Div,
     Int64Neg,
-    // unboxed comparisons (pops operands, pushes result onto stack; todo: push static Bool closure ptr)
+    // unboxed comparisons ([dst_reg, lhs_reg, rhs_reg]; writes 0 or 1 as Int64#,
+    // todo: add support for Bool type
     Int64Eq,
     Int64Lt,
     Int64Le,
     Int64Gt,
     Int64Ge,
 
-    // unboxed Float64# arithmetic (pops operands, pushes result onto stack)
+    // unboxed Float64# arithmetic (binary: [dst_reg, lhs_reg, rhs_reg];
+    // unary Float64Neg: [dst_reg, src_reg])
     Float64Add,
     Float64Sub,
     Float64Mul,
     Float64Div,
     Float64Neg,
-    // unboxed comparisons (pops operands, pushes result onto stack; todo: push static Bool closure ptr)
+    // unboxed comparisons ([dst_reg, lhs_reg, rhs_reg]; writes 0 or 1 as Int64#)
     Float64Eq,
     Float64Lt,
     Float64Le,
     Float64Gt,
     Float64Ge,
 
-    // unboxed numeric conversions (pops operand, pushes result onto stack)
+    // unboxed numeric conversions ([dst_reg, src_reg])
     Float64FromInt64,
     Int64FromFloat64,
 
     // <<--- unboxed primops
 
-    // deferred (Bytes#) --->>
-
-    // compile-time immediate operands: [lit_id: usize]
-    PushBytes,
-    // unboxed Bytes# comparisons (returns static Bool closure ptr in regs.ptr)
+    // todo/deferred (Bytes#) --->>
+    // unboxed Bytes# comparisons (writes 0 or 1 as Int64#)
     // this needs an address and length info
     BytesEq,
     BytesLt,
     BytesLe,
     BytesGt,
     BytesGe,
-    // <<--- deferred (Bytes#)
+    // <<--- todo/deferred (Bytes#)
 }
 
 impl TryFrom<usize> for ByteCode {
@@ -1756,7 +1773,8 @@ impl TryFrom<usize> for ByteCode {
 
 // notes: code region of Fun --->>
 //
-// access and setup capture free variables
+// on entry: regs[0] = fun closure, regs[1..=arity] = args[0..arity]
+// access and setup capture free variables (from regs[0] via LoadField)
 // emitted code in the body which may contain:
 // - let expression
 //   heap allocation & popluation of the closure payload
@@ -1767,9 +1785,9 @@ impl TryFrom<usize> for ByteCode {
 // - primitive op application
 // - alternatives
 //   jumps
-// setup stack local vars and arg slots and do tail transfer (one of):
+// do tail transfer (one of):
 // - enter closure
-// - return primitive (ReturnInt / ReturnFloat)
+// - return primitive (ReturnPrim)
 // - return closure address
 // - application with some args
 //
@@ -1777,9 +1795,10 @@ impl TryFrom<usize> for ByteCode {
 
 // notes: code region of thunk:
 //
-// same as Fun, but does blackholing after acessing the capture free variables
+// on entry: regs[0] = thunk closure, sp[0..2] = UpdateFrame(thunk)
+// same as Fun, but emits Blackhole after accessing the captured free variables
 //
-// for tail transfer: pop locals and emit one of: Apply/ EnterClosure / ReturnAddr
+// for tail transfer: emit one of: Apply / EnterClosure / ReturnAddr
 // depending on the expr in the body of the closure
 
 #[cfg(test)]
