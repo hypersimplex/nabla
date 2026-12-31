@@ -42,7 +42,7 @@ fn test_enum_try_from() {
     assert!(StackFrameType::try_from(&frame_tys.len()).is_err());
 
     let last_op = ByteCode::BytesGe as usize;
-    assert_eq!(ByteCode::try_from(0), Ok(ByteCode::PushIntImm));
+    assert_eq!(ByteCode::try_from(0), Ok(ByteCode::LoadIntImm));
     assert_eq!(ByteCode::try_from(last_op), Ok(ByteCode::BytesGe));
     assert!(ByteCode::try_from(last_op + 1).is_err());
 }
@@ -275,9 +275,8 @@ fn test_closure_header_and_cons_views() {
 ///
 /// exercises:
 /// - `ClosureView::Thunk`, `ThunkClosure::blackhole`, `ClosureView::Blackhole`
-/// - `BlackholeClosure::update_to_indirection` and `ClosureView::Indirection`
-/// - shrinking traced payload while keeping original free vars and trailing
-///   words intact
+/// - `BlackholeClosure::overwrite_with_indirection` and `ClosureView::Indirection`
+/// - shrinking traced payload while leaving original payload words intact
 #[test]
 fn test_thunk_blackhole_indirection_lifecycle() {
     let target_hdr = ClosureHeader::new(BlackholeInfo::static_addr());
@@ -286,7 +285,7 @@ fn test_thunk_blackhole_indirection_lifecycle() {
     // - start with a 3-pointer Thunk, then blackhole it in place
     // - BlackholeInfo has 1 non-ptr word (0b0) to stop GC tracing old free
     //   vars while reserving 1 word for the later Indirection overwrite
-    // - original free_vars stay intact for the thunk prologue to read
+    // - blackhole only rewrites the header word, leaving payload words intact
     let thunk_info = thunk_info_words(0x2000, 3, &[0, 1, 2]);
     let mut thunk = ClosureBuf::new(&thunk_info, &[70, 71, 72]);
     let ClosureView::Thunk(thunk_view) = thunk.view() else {
@@ -303,7 +302,7 @@ fn test_thunk_blackhole_indirection_lifecycle() {
     let ClosureView::Blackhole(blackhole_view) = thunk.view() else {
         panic!("expected Blackhole");
     };
-    let ind = blackhole_view.update_to_indirection(target_ptr);
+    let ind = blackhole_view.overwrite_with_indirection(target_ptr);
     assert_eq!(ind.target, target_ptr);
     assert!(thunk.ptr_slot(0).is_some());
     assert_eq!((thunk.read(1), thunk.read(2)), (71, 72));
@@ -444,9 +443,7 @@ impl ClosureBuf {
     fn pap(func: FunClosurePtr, rem: usize, old: &[usize], new: &[usize]) -> Self {
         let mut buf = Self(vec![0xAA; PAPClosure::total_words(old.len() + new.len())]);
         let slot = buf.ptr().cast();
-        let mut iter = new.iter().copied();
-        let next = || iter.next().unwrap();
-        unsafe { PAPClosure::init_in_place(slot, func, rem, old, new.len(), next) };
+        unsafe { PAPClosure::init_in_place(slot, func, rem, old, new) };
         buf
     }
 
