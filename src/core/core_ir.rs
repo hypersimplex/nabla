@@ -3,7 +3,12 @@
 //!
 //! we will follow the convention of putting types in front of value-level
 //! arguments / parameters
-
+//!
+//! todo: analyses / transformations that need to be implemented include:
+//! - free variable analysis
+//! - closure conversion rewrite
+//! - high level type erasure rewrite
+//! - ANF rewrite
 use crate::core::core_err::*;
 use crate::core::core_ty_con::*;
 use crate::core::core_ty_con_env::*;

@@ -1,6 +1,7 @@
-//! [WIP] internal constructs of STG repr (still in a tree-like form)
+//! The purpose of this representation is to map the Core IR to a form that is
+//! fairly explicit about what machine operations are involved. It also has the
+//! purpose of emitting (code-gen) to VM opcodes.
 //!
-//! the runtime portion is planned to be located in  `src/runtime/` directory
 #![expect(dead_code, reason = "WIP STG IR not yet wired into pipeline")]
 
 use std::collections::*;
