@@ -2,36 +2,40 @@
   <img src="images/nabla.svg" alt="Nabla logo" width="150">
 </p>
 
-<h1 align="center">$\nabla$</h1>
+<h1 align="center">$\nabla^2$</h1>
 
-Experimenting with lazy functional language from first principles, with inspiration from Miranda, Haskell, Rust. End-goal: usable as an lightweight embeddable functional language for use in games and other apps.
+Experimenting with lazy functional language from first principles, with inspiration from Miranda, Haskell [1,2,3], Rust. End-goal: usable as an lightweight embeddable functional language.
 
 Planned features & non-features:
-- simple forward sequenced pipeline for now
-- not optimizing for efficient compilation for now (yes, I'm abusing `clone` for now)
-- no support for polymorphic recursion
-- support for parametric polymorphism
-- inferred types, optional type annotation
-- variable shadowing
-- scoped type variable
-future work (todo/experimental):
-- support for type classes
-- user opt-in strictness
-- builtin tabular(arrays/matrices) support
-- finite iterations on tabular data + strictness opt-in => enabling better iteration space analysis
+- nabla: the compiler
+  - simple forward sequenced pipeline for now
+  - no support for polymorphic recursion
+  - support for parametric polymorphism
+  - inferred types, optional type annotation
+  - variable shadowing
+  - scoped type variable
+  - replacing the equivalent of cmm in GHC with VM bytecodes for interpreted STG for the initial MVP
+- div: the managed runtime system
+  - GC (todo: fine grained control by host application)
+  - embeddable in applications (design for co-operation with host application)
+  - possibly no-std (todo)
 
-## Remaining Todo
+## Remaining Todo (in priority order)
 
-- middle-end optimizations on functional Core IR
 - STG IR: [some notes on operational semantics](http://github.com/hypersimplex/notes_stg/blob/main/notebook.pdf), [notes on design of STG runtime for this project](http://github.com/hypersimplex/nabla/blob/main/doc/stg.pdf)
-- code generation
-  - instructions for VM (focus on ease of debugging and instrumentation)
-  - todo: native code gen for partial parts of the program (eg: convert to CFG + optimize it + code gen via something like Cranelift)
-- runtime support
-  - VM implementation for now
-- provide a common standard library
+- lowering transformations from the Core to STG representation prior to code gen
+- code generation: target high level VM opcodes (focus on ease of debugging and instrumentation)
+- add essential middle-end optimizations in the Core
+- optimize for efficient compilation (right now, I'm abusing `clone` quite a bit)
+- support self-contained context for compilation and runtime (I'll be dogfooding the project by embedding it in games)
+- various improvements to runtime GC, using ideas from well-known references such https://v8.dev/blog/concurrent-marking, https://v8.dev/blog/orinoco-parallel-scavenger
+- add debug info to map generated code back to parts of source program
+- augment runtime for observability in order to provide fine grained peformance feedback on sections of program
 - add support for modules
-- support fully self-contained compiler and interpreter in individual context
+- provide a common standard library
+- builtin tabular(arrays/matrices) support
+- code generation: native code gen for partial portions of program (convert to CFG + optimize it + code gen via something like Cranelift)
+- oxidize the code more; some references: https://google.github.io/comprehensive-rust/
 
 ## Sample Snippets
 
@@ -90,6 +94,11 @@ makeAdder base =
   in adder
 ```
 
+## Future Wishes
+- support for type classes, effect system (brainstorm more on these designs)
+- user opt-in strictness
+- finite iterations on tabular data + strictness opt-in => enabling better iteration space analysis [4,5]
+
 ## References used for experimentation and learning in this project
 
 [1] Peyton Jones, S. L. (1987). The implementation of functional programming languages. Prentice Hall International (UK) Ltd.
@@ -101,3 +110,7 @@ makeAdder base =
 [4] Wolfe, M. (1995). High-performance compilers for parallel computing. Addison-Wesley.
 
 [5] Banerjee, U. (1993). Loop transformations for restructuring compilers: The foundations. Kluwer Academic Publishers.
+
+## Extra Notes
+
+Let the input source program be called $f$. Then, compiling and executing on the runtime is $\text{div}(\nabla f) = \nabla^2 f$ :]
