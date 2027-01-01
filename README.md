@@ -29,6 +29,7 @@ Planned features & non-features:
 - optimize for efficient compilation (right now, I'm abusing `clone` quite a bit)
 - support self-contained context for compilation and runtime (I'll be dogfooding the project by embedding it in games)
 - various improvements to runtime GC, using ideas from well-known references such https://v8.dev/blog/concurrent-marking, https://v8.dev/blog/orinoco-parallel-scavenger
+- make unboxed literals more explicit via `#` suffix (eg: `0# :: Int64#`), add sugaring for making boxed literals in the front-end (eg: make `0` equivalent to `(Int64 0#) :: Int64`)
 - add debug info to map generated code back to parts of source program
 - augment runtime for observability in order to provide fine grained peformance feedback on sections of program
 - add support for modules
