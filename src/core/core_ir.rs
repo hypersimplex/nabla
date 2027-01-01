@@ -56,7 +56,7 @@ pub(crate) enum CoreExpr {
 }
 
 impl CoreExpr {
-    fn ty(&self) -> CoreTy {
+    pub(crate) fn ty(&self) -> CoreTy {
         use CoreExpr::*;
         match self {
             Abstraction(x) => x.ty(),
@@ -88,7 +88,7 @@ pub(crate) struct CoreAbstr {
 }
 
 impl CoreAbstr {
-    fn ty(&self) -> CoreTy {
+    pub fn ty(&self) -> CoreTy {
         self.ty.clone()
     }
 }
@@ -292,7 +292,7 @@ pub(crate) struct CoreApp {
 }
 
 impl CoreApp {
-    fn ty(&self) -> CoreTy {
+    pub fn ty(&self) -> CoreTy {
         self.ty.clone()
     }
 }
@@ -315,7 +315,7 @@ pub(crate) struct CoreCase {
 }
 
 impl CoreCase {
-    fn ty(&self) -> CoreTy {
+    pub fn ty(&self) -> CoreTy {
         self.ty.clone()
     }
 }
@@ -330,7 +330,7 @@ pub(crate) struct CoreLet {
 }
 
 impl CoreLet {
-    fn ty(&self) -> CoreTy {
+    pub fn ty(&self) -> CoreTy {
         self.ty.clone()
     }
 }
@@ -345,7 +345,7 @@ pub(crate) enum CoreLiteral {
 }
 
 impl CoreLiteral {
-    fn ty(&self) -> CoreTy {
+    pub fn ty(&self) -> CoreTy {
         use CoreLiteral::*;
         match self {
             LitNumericIntegral(x) => x.ty(),
@@ -406,7 +406,7 @@ pub(crate) enum CoreVar {
 }
 
 impl CoreVar {
-    fn ty(&self) -> CoreTy {
+    pub fn ty(&self) -> CoreTy {
         use CoreVar::*;
         match self {
             ValueVariable(x) => x.ty(),

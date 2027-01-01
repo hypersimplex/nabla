@@ -7,3 +7,4 @@ pub mod runtime;
 pub mod stg;
 pub mod typecheck;
 pub mod util;
+pub mod xform_core;

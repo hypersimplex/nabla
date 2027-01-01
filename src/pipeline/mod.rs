@@ -32,6 +32,7 @@ use crate::typecheck::v_expr_typed::*;
 use crate::typecheck::v_var_name::*;
 use crate::typecheck::v_var_name_supply::*;
 use crate::util::printer::*;
+use crate::xform_core::xform_anf::*;
 
 use std::collections::*;
 use std::path::Path;
@@ -338,8 +339,22 @@ pub(crate) fn compile(content: &str) -> CompileResult {
 
     println!("<<--- conversion to core");
 
+    // todo: perform core optimizations here --->>
+    // todo: <<--- perform core optimizations here
+
+    println!("core rewrite: ANF ---->>");
+
+    rewrite_top_level_groups_to_anf(&mut v_var_ns, &mut core_top_level_groups);
+    for core_top_level_group in core_top_level_groups.iter() {
+        for core_top_lvl_binding in core_top_level_group.0.iter() {
+            print!("{}", core_top_lvl_binding.to_doc());
+            println!();
+        }
+    }
+
+    println!("<<---- core rewrite: ANF");
+
     // [WIP, todo]
-    // - perform any transformations in core
     // - transform core IR to STG IR
     // - codegen from STG IR
     // - optionally invoke runtime
@@ -420,6 +435,20 @@ f_let_1 a =
    let b = Int64 10
        c = b * b
    in x + a + b * c
+"###;
+
+#[cfg(test)]
+static TEST_PIPELINE_CONTENT_ANF_LET_IN_ARGUMENT: &str = r###"
+anf_id :: Int64 -> Int64
+anf_id x = x
+
+anf_add :: Int64 -> Int64 -> Int64
+anf_add x y = x + y
+
+f_anf_let :: Int64 -> Int64
+f_anf_let a = anf_add (anf_id (let p = anf_add a a
+                                   q = anf_add p a
+                               in anf_add p q)) a
 "###;
 
 #[cfg(test)]
@@ -738,6 +767,11 @@ fn test_pipeline_let_simple() {
 #[test]
 fn test_pipeline_let_nested() {
     assert_compiles_or_stg_todo(TEST_PIPELINE_CONTENT_LET_NESTED);
+}
+
+#[test]
+fn test_pipeline_anf_let_in_argument() {
+    assert_compiles_or_stg_todo(TEST_PIPELINE_CONTENT_ANF_LET_IN_ARGUMENT);
 }
 
 #[test]
