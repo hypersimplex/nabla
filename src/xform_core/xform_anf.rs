@@ -244,11 +244,12 @@ fn rewrite_non_simple_unboxed_arg(
             let CoreAbstr { param, body, ty } = x;
             Abstraction(CoreAbstr {
                 param: param.clone(),
+                // lifted case expression cannot float past lambda abstraction body
                 body: Box::new(rewrite_unboxed_arg_scope(vv_ns, &*body)),
                 ty: ty.clone(),
             })
         }
-        Application(x) => lift_spine(vv_ns, case_bindings, input),
+        Application(_) => lift_spine(vv_ns, case_bindings, input),
         Case(x) => {
             // recursion over scrutinee and alternatives
 
@@ -268,6 +269,7 @@ fn rewrite_non_simple_unboxed_arg(
                     &*scrutinee,
                 )),
                 result: result.clone(),
+                // lifted case expression cannot float past case alternative
                 alts: alts
                     .iter()
                     .map(|x| rewrite_non_simple_unboxed_arg_alt(vv_ns, x))
@@ -283,11 +285,16 @@ fn rewrite_non_simple_unboxed_arg(
             let new_defs = defs
                 .iter()
                 .map(|(def_lhs, def_rhs)| {
-                    (def_lhs.clone(), rewrite_unboxed_arg_scope(vv_ns, def_rhs))
+                    (
+                        def_lhs.clone(),
+                        // lifted case expression cannot float past RHS of `let`
+                        rewrite_unboxed_arg_scope(vv_ns, def_rhs),
+                    )
                 })
                 .collect();
 
-            let new_body = rewrite_non_simple_unboxed_arg(vv_ns, case_bindings, body);
+            // restrict lifted case expression cannot float past let body
+            let new_body = rewrite_unboxed_arg_scope(vv_ns, body);
 
             Let(CoreLet {
                 defs: new_defs,
@@ -319,6 +326,7 @@ fn rewrite_non_simple_unboxed_arg_alt(
 }
 
 /// visit nested application and collect case bindings
+/// while updating the expression to newly generated variable binders
 fn lift_spine(
     vv_ns: &mut VVarNameSupply,
     case_bindings: &mut Vec<(CoreVar, CoreExpr)>,
@@ -358,7 +366,7 @@ fn lift_unboxed_atom(
         non_trivial => match non_trivial.ty() {
             // non-trivial, now test for result type
             CoreTy::TyConstructor(x) if !x.is_boxed() => {
-                // non-simple and unboxed / primitive type
+                // non-simple and unboxed type
                 //
                 // we will rewrite this to a case expression lifted from application
 
@@ -381,7 +389,7 @@ fn lift_unboxed_atom(
             _ => {
                 // non-simple and boxed type
                 //
-                // recursion
+                // continue recursion, but with new scope
                 rewrite_unboxed_arg_scope(vv_ns, head)
             }
         },
