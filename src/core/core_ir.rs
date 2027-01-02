@@ -223,12 +223,32 @@ pub(crate) enum CoreTyCon {
     User(CoreTyConUser),
 }
 
+impl CoreTyCon {
+    pub fn is_boxed(&self) -> bool {
+        use CoreTyCon::*;
+        match self {
+            Builtin(x) => x.is_boxed(),
+            User(x) => true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum CoreTyConBuiltin {
     PrimInt64,
     PrimFloat64,
     PrimBytes,
     Arrow,
+}
+
+impl CoreTyConBuiltin {
+    pub fn is_boxed(&self) -> bool {
+        use CoreTyConBuiltin::*;
+        match self {
+            Arrow => true,
+            _ => false,
+        }
+    }
 }
 
 impl<'a> From<&'a TyConBuiltin> for CoreTyConBuiltin {
