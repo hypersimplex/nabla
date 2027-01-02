@@ -23,11 +23,11 @@ Planned features & non-features:
 ## Remaining Todo (in priority order)
 
 - STG IR: [some notes on operational semantics](http://github.com/hypersimplex/notes_stg/blob/main/notebook.pdf), [notes on design of STG runtime for this project](http://github.com/hypersimplex/nabla/blob/main/doc/stg.pdf)
-- lowering transformations from the Core to STG representation prior to code gen
-- code generation: target high level VM opcodes (focus on ease of debugging and instrumentation)
-- add essential middle-end optimizations in the Core
-- optimize for efficient compilation (right now, I'm abusing `clone` quite a bit)
-- support self-contained context for compilation and runtime (I'll be dogfooding the project by embedding it in games)
+- lower to STG
+- code generation: target VM opcodes for MVP
+- add middle-end optimizations in the Core
+- more efficient compilation (abusing `clone` quite a bit right now)
+- refactor to have self-contained context for compilation and runtime
 - various improvements to runtime GC, using ideas from well-known references such https://v8.dev/blog/concurrent-marking, https://v8.dev/blog/orinoco-parallel-scavenger
 - make unboxed literals more explicit via `#` suffix (eg: `0# :: Int64#`), add sugaring for making boxed literals in the front-end (eg: make `0` equivalent to `(Int64 0#) :: Int64`)
 - add debug info to map generated code back to parts of source program
