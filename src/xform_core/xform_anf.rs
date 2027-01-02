@@ -15,31 +15,6 @@ use crate::typecheck::v_var_name_supply::VVarNameSupply;
 ///
 /// - variable binders are already uniquely named so floating out leading `let`s
 ///   cannot unintended capture/collision of variable
-///
-/// - [TODO/need to fix]: take care of the situation where a non-simple
-///   argument is eventually evaluated to a unboxed type; this should not be
-///   lifted out with `let`; eg, the following is not valid since (my_f a) has
-///   an unboxed type:
-///     let x ::Int64 = Int64 (my_f a) in Int64 10
-///     =>
-///     let b :: Int64# = my_f a
-///         x :: Int64  = Int64 b
-///     in Int64 10
-///
-///   instead, use a case expression when unboxed non-simple argument (my_f a)
-///   is encountered:
-///   - case is lifted out of the argument position of application (`Int64` here)
-///   - lifting boundary: case should not be lifted out of its surrounding `let` RHS
-///     (`x` in this situation) to ensure laziness:
-///
-///     let x :: Int64 =
-///       case (my_f a) of b
-///         _ -> Int64 b
-///     in Int64 10
-///
-///   in the situation of an application with multiple non-simple unboxed
-///   arguments, use a chain of case expressions, one for each argument, that
-///   are lifted out of the application
 pub(crate) fn rewrite_to_anf(vv_ns: &mut VVarNameSupply, input: &CoreExpr) -> CoreExpr {
     use CoreExpr::*;
     match input {
@@ -169,6 +144,14 @@ pub(crate) fn rewrite_top_level_groups_to_anf(
     vv_ns: &mut VVarNameSupply,
     groups: &mut [CoreTopLevelBindingGroup],
 ) {
+    // transform complex unboxed arg to lifted case expression
+    for group in groups.iter_mut() {
+        for binding in group.0.iter_mut() {
+            binding.body = rewrite_unboxed_arg_scope(vv_ns, &binding.body);
+        }
+    }
+
+    // transform to ANF
     for group in groups.iter_mut() {
         for binding in group.0.iter_mut() {
             binding.body = rewrite_to_anf(vv_ns, &binding.body);
@@ -176,6 +159,232 @@ pub(crate) fn rewrite_top_level_groups_to_anf(
             // sanity check
             debug_assert!(is_anf(&binding.body), "binding is not in ANF");
         }
+    }
+}
+
+/// collects unboxed `case` bindings for `input` and wraps them
+/// outside-in around the normalized expression (top-level, lambda bodies,
+/// case alternatives, and `let` RHSs).
+///
+/// new case bindings are introduce here
+///
+/// this acts as the boundary where lifted case expressions cannot float out of
+/// this scope, where the scope boundary is one of: lambda abstraction body,
+/// case alternative, RHS of a `let` (let is lazy)
+///
+/// by the end, all collected bindings form the case expressions
+///
+/// this takes care of the situation where a non-simple argument is eventually
+/// evaluated to a unboxed type; this should not be lifted out with `let`;
+/// eg, the following is not valid since (my_f a) is an unboxed type:
+///     let x ::Int64 = Int64 (my_f a) in Int64 10
+///     =>
+///     let b :: Int64# = my_f a
+///         x :: Int64  = Int64 b
+///     in Int64 10
+///
+///   instead, use a case expression when unboxed non-simple argument (my_f a)
+///   is encountered:
+///   - case is lifted out of the argument position of application (`Int64` here)
+///   - lifting boundary: case should not be lifted out of its surrounding `let` RHS
+///     (`x` in this situation) to ensure laziness:
+///
+///     let x :: Int64 =
+///       case (my_f a) of b
+///         _ -> Int64 b
+///     in Int64 10
+///
+///   in the situation of an application with multiple non-simple unboxed
+///   arguments, use a chain of case expressions, one for each argument, that
+///   are lifted out of the application
+fn rewrite_unboxed_arg_scope(vv_ns: &mut VVarNameSupply, input: &CoreExpr) -> CoreExpr {
+    let mut case_bindings = vec![];
+    let core = rewrite_non_simple_unboxed_arg(vv_ns, &mut case_bindings, input);
+
+    // outside-in so leftmost argument evaluates first
+    //
+    // input gets tranformed to the inside while we lift out case expression(s)
+    // 1 per case binding
+
+    case_bindings
+        .into_iter()
+        .rev()
+        .fold(core, |acc, (result_binder, scrutinee)| {
+            CoreExpr::Case(CoreCase {
+                scrutinee: Box::new(scrutinee),
+                result: result_binder,
+                // single alt
+                alts: vec![CoreCaseAlt {
+                    pattern: CoreAltConPattern::Default,
+                    binders: vec![],
+                    expr: acc.clone(),
+                }],
+                ty: acc.ty(),
+            })
+        })
+}
+
+/// take care of non-simple unboxed-typed argument by collecting info required
+/// for converting to lifted case later on
+fn rewrite_non_simple_unboxed_arg(
+    vv_ns: &mut VVarNameSupply,
+
+    // this is threaded while walking the IR and stores the case bindings for
+    // deferred creation of a chain of case expressions
+    //
+    // this corresponds to strict evaluation sequence
+    case_bindings: &mut Vec<(CoreVar, CoreExpr)>,
+
+    input: &CoreExpr,
+) -> CoreExpr {
+    use CoreExpr::*;
+
+    match input {
+        Abstraction(x) => {
+            let CoreAbstr { param, body, ty } = x;
+            Abstraction(CoreAbstr {
+                param: param.clone(),
+                body: Box::new(rewrite_unboxed_arg_scope(vv_ns, &*body)),
+                ty: ty.clone(),
+            })
+        }
+        Application(x) => lift_spine(vv_ns, case_bindings, input),
+        Case(x) => {
+            // recursion over scrutinee and alternatives
+
+            // we assume that unboxed `let` is not allowed (typechecked),
+            // otherwise we would convert it to `case` here
+
+            let CoreCase {
+                scrutinee,
+                result,
+                alts,
+                ty,
+            } = x;
+            Case(CoreCase {
+                scrutinee: Box::new(rewrite_non_simple_unboxed_arg(
+                    vv_ns,
+                    case_bindings,
+                    &*scrutinee,
+                )),
+                result: result.clone(),
+                alts: alts
+                    .iter()
+                    .map(|x| rewrite_non_simple_unboxed_arg_alt(vv_ns, x))
+                    .collect(),
+                ty: ty.clone(),
+            })
+        }
+        Let(x) => {
+            // recursion over defs and body
+
+            let CoreLet { defs, body, ty } = x;
+
+            let new_defs = defs
+                .iter()
+                .map(|(def_lhs, def_rhs)| {
+                    (def_lhs.clone(), rewrite_unboxed_arg_scope(vv_ns, def_rhs))
+                })
+                .collect();
+
+            let new_body = rewrite_non_simple_unboxed_arg(vv_ns, case_bindings, body);
+
+            Let(CoreLet {
+                defs: new_defs,
+                body: Box::new(new_body),
+                ty: ty.clone(),
+            })
+        }
+        // termination cases
+        orig @ Literal(_) => orig.clone(),
+        orig @ Variable(_) => orig.clone(),
+        orig @ Type(x) => orig.clone(),
+    }
+}
+
+fn rewrite_non_simple_unboxed_arg_alt(
+    vv_ns: &mut VVarNameSupply,
+    input: &CoreCaseAlt,
+) -> CoreCaseAlt {
+    let CoreCaseAlt {
+        pattern,
+        binders,
+        expr,
+    } = input;
+    CoreCaseAlt {
+        pattern: pattern.clone(),
+        binders: binders.clone(),
+        expr: rewrite_unboxed_arg_scope(vv_ns, expr),
+    }
+}
+
+/// visit nested application and collect case bindings
+fn lift_spine(
+    vv_ns: &mut VVarNameSupply,
+    case_bindings: &mut Vec<(CoreVar, CoreExpr)>,
+    input: &CoreExpr,
+) -> CoreExpr {
+    use CoreExpr::*;
+    match input {
+        Application(x) => {
+            let CoreApp { callable, arg, ty } = x;
+
+            // recursion; descend and collect from `callable` first before `arg`
+            // so that earlier arguments' bindings get collected first
+
+            let callable_normalized = lift_spine(vv_ns, case_bindings, &*callable);
+
+            let arg_normalized = lift_unboxed_atom(vv_ns, case_bindings, &*arg);
+
+            Application(CoreApp {
+                callable: Box::new(callable_normalized),
+                arg: Box::new(arg_normalized),
+                ty: ty.clone(),
+            })
+        }
+        // terminal case
+        head => lift_unboxed_atom(vv_ns, case_bindings, head),
+    }
+}
+
+fn lift_unboxed_atom(
+    vv_ns: &mut VVarNameSupply,
+    case_bindings: &mut Vec<(CoreVar, CoreExpr)>,
+    head: &CoreExpr,
+) -> CoreExpr {
+    use CoreExpr::*;
+    match head {
+        Literal(_) | Variable(_) | Type(_) => head.clone(), // if simple/trivial then it's identity
+        non_trivial => match non_trivial.ty() {
+            // non-trivial, now test for result type
+            CoreTy::TyConstructor(x) if !x.is_boxed() => {
+                // non-simple and unboxed / primitive type
+                //
+                // we will rewrite this to a case expression lifted from application
+
+                // recursion
+                let case_scrutinee =
+                    rewrite_non_simple_unboxed_arg(vv_ns, case_bindings, non_trivial);
+
+                // generate a new variable binder for the result of the case evaluation
+                let result_variable_binder = CoreVar::ValueVariable(CoreVVar {
+                    vvar: vv_ns.generate(),
+                    ty: non_trivial.ty().clone(),
+                });
+
+                // defer creating case expression, but collect info here
+                case_bindings.push((result_variable_binder.clone(), case_scrutinee));
+
+                // return result of case evaluation
+                Variable(result_variable_binder)
+            }
+            _ => {
+                // non-simple and boxed type
+                //
+                // recursion
+                rewrite_unboxed_arg_scope(vv_ns, head)
+            }
+        },
     }
 }
 
@@ -230,6 +439,14 @@ mod tests {
     use super::*;
 
     fn int_ty() -> CoreTy {
+        CoreTy::TyConstructor(CoreTyCon::User(
+            (CoreTyConUser {
+                name: "TestType".to_string(),
+            }),
+        ))
+    }
+
+    fn int_ty_unboxed() -> CoreTy {
         CoreTy::TyConstructor(CoreTyCon::Builtin(CoreTyConBuiltin::PrimInt64))
     }
 

@@ -2428,3 +2428,27 @@ f =
         res
     );
 }
+
+#[test]
+fn test_pipeline_anf_non_simple_unboxed_arg() {
+    let content = r###"
+add x y = x + y
+
+f = add (0+2) (5*6)
+"###;
+    assert_compiles_or_stg_todo(content);
+}
+
+/// expected a chain of case expressions that is lifted out of the application
+/// f f2 = f2 (0+2) (7*12)
+/// becomes:
+/// f f2 = case (0+2) of a
+///          _ -> case (7*12) of b
+///               _ -> f2 a b
+#[test]
+fn test_pipeline_anf_non_simple_unboxed_arg_multiple() {
+    let content = r###"
+f f2 = f2 (0+2) (7*12)
+"###;
+    assert_compiles_or_stg_todo(content);
+}
